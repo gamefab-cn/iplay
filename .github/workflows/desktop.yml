@@ -16,11 +16,11 @@ jobs:
         include:
           - os: ubuntu-24.04
             bundle: deb
-            artifact: prism-linux-deb
+            artifact: iplay-linux-deb
             path: target/release/bundle/deb/*.deb
           - os: windows-2025
             bundle: nsis
-            artifact: prism-windows-nsis
+            artifact: iplay-windows-nsis
             path: target/release/bundle/nsis/*.exe
     runs-on: ${{ matrix.os }}
     steps:

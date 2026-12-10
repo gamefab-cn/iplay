@@ -1475,6 +1475,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "iplay"
+version = "0.2.2"
+dependencies = [
+ "prism-media",
+ "raw-window-handle",
+ "serde",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "windows-sys 0.59.0",
+ "x11-dl",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2371,20 +2385,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "url",
-]
-
-[[package]]
-name = "prism-player"
-version = "0.2.1"
-dependencies = [
- "prism-media",
- "raw-window-handle",
- "serde",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "windows-sys 0.59.0",
- "x11-dl",
 ]
 
 [[package]]

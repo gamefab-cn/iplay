@@ -367,7 +367,7 @@ function wireDesktop() {
     await updateCaptions();
   });
   wire("export", async () => {
-    const path = await save({ title: "导出 SRT", defaultPath: "Prism.srt", filters: [{ name: "SubRip", extensions: ["srt"] }] });
+    const path = await save({ title: "导出 SRT", defaultPath: "iplay.srt", filters: [{ name: "SubRip", extensions: ["srt"] }] });
     if (path && await dispatch({ type: "export", path })) announce("已导出 SRT", false, true);
   });
   wire("more-cues", async () => {
@@ -435,5 +435,5 @@ if (isTauri()) {
   void poll();
   setInterval(() => { void poll(); }, 150);
 } else {
-  announce("请从 Prism 桌面应用启动播放器", true);
+  announce("请从 iplay 桌面应用启动播放器", true);
 }

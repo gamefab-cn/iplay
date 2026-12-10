@@ -205,7 +205,7 @@ fn main() {
                                     if let Err(error) = session.dispatch(Action::Open {
                                         paths: initial_files,
                                     }) {
-                                        eprintln!("Prism: {error}");
+                                        eprintln!("iplay: {error}");
                                     }
                                 }
                                 *app.playback.lock().unwrap() = Some(Arc::new(session));
@@ -219,7 +219,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("Prism desktop initialization failed");
+        .expect("iplay desktop initialization failed");
 
     app.run(|handle, event| {
         if let tauri::RunEvent::Exit = event {

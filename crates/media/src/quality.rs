@@ -90,7 +90,7 @@ impl Quality {
 const DETAIL: &str = r#"
 //!HOOK SCALED
 //!BIND HOOKED
-//!DESC Prism detail enhancement
+//!DESC iplay detail enhancement
 vec4 hook() {
     vec4 center = HOOKED_tex(HOOKED_pos);
     if (HOOKED_pos.x < PRISM_SPLIT) return center;

@@ -2,7 +2,9 @@
   "bundle": {
     "linux": {
       "deb": {
-        "depends": ["libmpv2"]
+        "depends": ["libmpv2"],
+        "conflicts": ["prism"],
+        "replaces": ["prism"]
       }
     }
   }

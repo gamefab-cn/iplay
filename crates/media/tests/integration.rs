@@ -21,7 +21,7 @@ fn timestamp_clipping_and_atomic_export() {
     assert_eq!(cues.len(), 2);
     assert_eq!((cues[0].start, cues[1].end), (3600.0, 3605.0));
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("Prism.srt");
+    let path = temp.path().join("iplay.srt");
     export(&path, &cues).unwrap();
     assert_eq!(std::fs::read_to_string(path).unwrap(), format_srt(&cues));
     assert!(format_srt(&cues).contains("01:00:02,200 --> 01:00:05,000"));

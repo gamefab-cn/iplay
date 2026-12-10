@@ -180,6 +180,6 @@ mod platform {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-compile_error!("Prism supports Windows and Linux X11.");
+compile_error!("iplay supports Windows and Linux X11.");
 
 pub use platform::Surface;

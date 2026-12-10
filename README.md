@@ -1,4 +1,4 @@
-# 棱镜 Prism
+# iplay
 
 基于 **Rust、Tauri 2 和 libmpv** 的桌面播放器，包含播放队列、AI 画质增强和 AI 实时字幕三个工作区。
 
