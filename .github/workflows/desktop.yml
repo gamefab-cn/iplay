@@ -66,7 +66,16 @@ jobs:
       - name: Build Windows subtitle runtime
         if: runner.os == 'Windows'
         shell: msys2 {0}
-        run: bash scripts/prepare-runtime.sh
+        run: |
+          set -o pipefail
+          if ! bash scripts/prepare-runtime.sh 2>&1 | tee windows-runtime.log; then
+            tail -45 windows-runtime.log | while IFS= read -r line; do
+              line=${line//%/%25}
+              line=${line//$''/%0D}
+              printf '::error title=Windows runtime::%s\n' "$line"
+            done
+            exit 1
+          fi
       - name: Package desktop application
         run: npm run tauri -- build --bundles ${{ matrix.bundle }}
       - name: Test offline transcription from the packaged binaries
