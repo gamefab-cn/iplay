@@ -19,6 +19,7 @@ struct App {
     playback: Mutex<Option<Arc<Session>>>,
     surface: Mutex<Option<Surface>>,
     startup_error: Mutex<Option<String>>,
+    caption_model: Mutex<Option<PathBuf>>,
 }
 
 impl App {
@@ -38,27 +39,45 @@ impl App {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Status {
     player: Option<Snapshot>,
+    bundled_caption_model: bool,
     error: Option<String>,
 }
 
 #[tauri::command]
 fn player_status(app: State<'_, App>) -> Status {
+    let bundled_caption_model = app.caption_model.lock().is_ok_and(|model| model.is_some());
     match app.session() {
         Ok(session) => Status {
             player: Some(session.snapshot()),
+            bundled_caption_model,
             error: None,
         },
         Err(error) => Status {
             player: None,
+            bundled_caption_model,
             error: Some(error),
         },
     }
 }
 
 #[tauri::command]
-async fn player_action(app: State<'_, App>, action: Action) -> Result<(), String> {
+async fn player_action(app: State<'_, App>, mut action: Action) -> Result<(), String> {
+    if let Action::Captions {
+        settings: Some(settings),
+    } = &mut action
+    {
+        if settings.model.as_os_str().is_empty() {
+            settings.model = app
+                .caption_model
+                .lock()
+                .map_err(|error| error.to_string())?
+                .clone()
+                .ok_or("请选择 Whisper GGML 模型")?;
+        }
+    }
     let session = app.session()?;
     tauri::async_runtime::spawn_blocking(move || session.dispatch(action))
         .await
@@ -138,6 +157,11 @@ fn main() {
             let bundled = resources
                 .resolve("resources/runtime", BaseDirectory::Resource)
                 .ok();
+            let caption_model = bundled
+                .as_deref()
+                .map(|dir| dir.join("ggml-tiny-q5_1.bin"))
+                .filter(|path| path.is_file());
+            *app.state::<App>().caption_model.lock().unwrap() = caption_model;
             let shader = resources.resolve(
                 "resources/shaders/ArtCNN_C4F16.glsl",
                 BaseDirectory::Resource,

@@ -33,7 +33,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libgtk-3-dev librsvg2-dev libmpv2 ffmpeg
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libgtk-3-dev librsvg2-dev libmpv2 ffmpeg cmake
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
       - run: npm ci
@@ -45,8 +45,27 @@ jobs:
         run: |
           ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=15 -f lavfi -i sine=frequency=440 -f lavfi -i sine=frequency=880 -map 0:v -map 1:a -map 2:a -t 12 -c:v mpeg4 -c:a aac "$RUNNER_TEMP/prism-smoke.mkv"
           PRISM_TEST_MEDIA="$RUNNER_TEMP/prism-smoke.mkv" cargo test -p prism-media --locked -- --include-ignored
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          install: >-
+            curl make tar xz
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Build Linux subtitle runtime
+        if: runner.os == 'Linux'
+        run: bash scripts/prepare-runtime.sh
+      - name: Build Windows subtitle runtime
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash scripts/prepare-runtime.sh
       - name: Package desktop application
         run: npm run tauri -- build --bundles ${{ matrix.bundle }}
+      - name: Test offline transcription from the packaged binaries
+        shell: bash
+        run: bash scripts/test-installer-runtime.sh ${{ matrix.path }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

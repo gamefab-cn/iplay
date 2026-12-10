@@ -16,7 +16,7 @@ type Snapshot = {
   captionsEnabled: boolean; captionsAvailable: boolean; captionStatus: string;
   cueCount: number; transcriptRevision: number; error: string | null;
 };
-type Status = { player: Snapshot | null; error: string | null };
+type Status = { player: Snapshot | null; error: string | null; bundledCaptionModel: boolean };
 type Action =
   | { type: "open"; paths: string[] }
   | { type: "open_stream"; url: string }
@@ -55,6 +55,7 @@ const status = get("status");
 
 const prefs = readPrefs();
 let model = typeof prefs.model === "string" ? prefs.model : "";
+let bundledCaptionModel = false;
 let snapshot: Snapshot | null = null;
 let volumeEditing = false;
 let seeking = false;
@@ -118,14 +119,15 @@ async function openMedia() {
   if (Array.isArray(files) && files.length) await dispatch({ type: "open", paths: files });
 }
 function showModel() {
-  text("model", model ? model.split(/[/\\]/).at(-1) ?? model : "选择 Whisper 模型");
+  text("model", model ? model.split(/[/\\]/).at(-1) ?? model : bundledCaptionModel ? "内置 Whisper Tiny · 更换模型" : "选择 Whisper 模型");
   get("model").title = model || "选择 Whisper GGML 模型";
+  get("default-model").hidden = !(bundledCaptionModel && model);
 }
 async function updateCaptions(force = false) {
   if (!force && !captions.checked) return;
   const settings = captions.checked
     ? { model, language: language.value, translate: translate.checked } : null;
-  if (settings && !settings.model) {
+  if (settings && !settings.model && !bundledCaptionModel) {
     captions.checked = false;
     announce("请先选择 Whisper GGML 模型", true, true);
     return;
@@ -293,6 +295,10 @@ async function poll() {
       announce(state.error ?? "等待播放器初始化", state.error !== "播放器尚未初始化");
       return;
     }
+    if (bundledCaptionModel !== state.bundledCaptionModel) {
+      bundledCaptionModel = state.bundledCaptionModel;
+      showModel();
+    }
     if (!initialized) {
       initialized = true;
       setDisabled("open", false);
@@ -353,6 +359,12 @@ function wireDesktop() {
   wire("model", async () => {
     const path = await open({ title: "选择 Whisper GGML 模型", filters: [{ name: "GGML", extensions: ["bin"] }] });
     if (typeof path === "string") { model = path; savePref("model", model); showModel(); await updateCaptions(); }
+  });
+  wire("default-model", async () => {
+    model = "";
+    savePref("model", model);
+    showModel();
+    await updateCaptions();
   });
   wire("export", async () => {
     const path = await save({ title: "导出 SRT", defaultPath: "Prism.srt", filters: [{ name: "SubRip", extensions: ["srt"] }] });

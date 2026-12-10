@@ -14,14 +14,14 @@
 | Windows x64 | Visual Studio Build Tools 的 C++ 组件、WebView2、x64 mpv-2.dll 及其运行时依赖。DLL 可放在应用目录，或加入系统 PATH。 |
 | Linux x64 | X11 或 XWayland。Debian/Ubuntu 构建需要 libwebkit2gtk-4.1-dev、libgtk-3-dev、libayatana-appindicator3-dev 和 librsvg2-dev。播放需要 libmpv2。 |
 
-两个平台均使用 rust-toolchain.toml 指定的 Rust 和 Node.js 24。实时字幕另需 PATH 中的 ffmpeg 和 whisper-cli，以及用户在面板中选择的 [GGML 模型](https://huggingface.co/ggerganov/whisper.cpp/tree/main)。可用 ggml-base.bin 起步。语音识别约每 5 秒提交一段，延迟随模型和设备变化。网络串流目前仅支持播放。
+两个平台均使用 rust-toolchain.toml 指定的 Rust 和 Node.js 24。**安装包内置 FFmpeg、whisper-cli 和多语言 Whisper Tiny 模型**，安装后可直接开启本地媒体的实时字幕。可在字幕面板更换为其他 GGML 模型，再随时恢复内置模型。语音识别约每 5 秒提交一段，延迟随模型和设备变化。网络串流目前支持播放。
 
 ~~~sh
 npm ci
 npm run tauri -- dev
 ~~~
 
-Windows 和 Linux 分别构建 NSIS 和 Debian 安装包。
+Windows 和 Linux 分别构建 NSIS 和 Debian 安装包。先在构建机用 Bash 执行 `bash scripts/prepare-runtime.sh`。Linux 需要 GCC、Make、CMake 和 curl。Windows 需在 MSYS2 UCRT64 中使用 gcc、cmake、ninja、make、tar、xz 和 curl 执行此步骤，随后切回正常的 Windows Rust/MSVC 构建环境。若构建机不方便联网，可把已校验的三个输入文件放到 PRISM_RUNTIME_CACHE 指定目录，脚本会复用。
 
 ~~~sh
 npm run tauri -- build --bundles nsis
@@ -35,6 +35,6 @@ npm run tauri -- build --bundles deb
 - npm run build 检查 TypeScript 并构建 WebView 资源。
 - cargo test -p prism-media --locked 检查字幕解析和原子导出。提供双音轨 MKV 后，可设置 PRISM_TEST_MEDIA 并加上 -- --include-ignored 运行 libmpv 集成测试。再设置 PRISM_TEST_MODEL、PRISM_TEST_FFMPEG、PRISM_TEST_WHISPER，即可使用包含 JFK 讲话的样片检验真实转写、切轨取消和队列切换。
 - GitHub Actions 构建 Windows 和 Linux 安装包。正式分发需要完成 Windows 签名和显卡、音频设备、长时播放及安装卸载测试，并确认依赖构建的再分发条款。仓库保留 [ArtCNN MIT 许可](src-tauri/resources/shaders/ArtCNN-LICENSE.txt)。
-- 已审核的运行时可放进安装包资源目录的 resources/runtime。发布构建可以用 Tauri 的 --config 将该目录加入资源，应用会优先寻找其中的 libmpv、FFmpeg 和 whisper-cli。
+- 安装包一并携带与二进制对应的 FFmpeg 和 whisper.cpp 源码、许可证、构建脚本及模型许可。CI 从安装包提取这两个工具，在空 PATH 环境中完成音频解码和真实转写。源码开发模式可继续使用 PATH 中的工具和自选模型。
 
 Rust 播放线程独占 libmpv，WebView 通过有限的 Tauri 命令传递操作，字幕工作线程通过带代次标记的有界队列取消旧任务。平台原生窗口接收视频，JavaScript 无需拷贝视频帧。

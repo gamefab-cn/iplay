@@ -2375,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "prism-player"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "prism-media",
  "raw-window-handle",

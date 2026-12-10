@@ -1,0 +1,10 @@
+Prism offline subtitle runtime
+
+FFmpeg 7.1.4 is built from the unmodified FFmpeg source under LGPL v2.1 or later.
+whisper.cpp 1.8.4 is built from the unmodified upstream source under MIT.
+The multilingual Whisper Tiny model was released by OpenAI under MIT and
+converted and quantized for whisper.cpp. The included license texts and matching
+source archives can be found next to the binaries in this directory.
+
+Build instructions and inputs are recorded in PRISM-BUILD.txt and the Prism
+repository's scripts/prepare-runtime.sh.

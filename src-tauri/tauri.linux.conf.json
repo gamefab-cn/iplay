@@ -2,7 +2,7 @@
   "bundle": {
     "linux": {
       "deb": {
-        "depends": ["libmpv2", "ffmpeg"]
+        "depends": ["libmpv2"]
       }
     }
   }
