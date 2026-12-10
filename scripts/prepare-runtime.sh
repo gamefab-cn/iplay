@@ -42,6 +42,7 @@ case "$(uname -s)" in
         tar -xzf "$cache/mpv-0.40.0.tar.gz" -C "$build/mpv" --strip-components=1
         ffmpeg_platform=(--enable-w32threads --disable-pthreads --enable-shared --disable-static
             --enable-network --enable-schannel --enable-protocols
+            --enable-d3d11va --enable-dxva2
             --enable-muxer=matroska,wav --enable-encoder=mpeg4,pcm_s16le
             "--prefix=$(cygpath -m "$build/ffmpeg-install")")
         whisper_platform=(-G Ninja -DCMAKE_EXE_LINKER_FLAGS=-static)
