@@ -25,7 +25,7 @@ fetch ggml-tiny-q5_1.bin 818710568da3ca15689e31a743197b520007872ff9576237bda97bd
 
 build="$(mktemp -d)"
 trap 'rm -rf -- "$build"' EXIT
-mkdir -p "$build/ffmpeg" "$build/whisper"
+mkdir -p "$build/ffmpeg" "$build/whisper" "$build/bin"
 tar -xJf "$cache/ffmpeg-7.1.4.tar.xz" -C "$build/ffmpeg" --strip-components=1
 tar -xzf "$cache/whisper.cpp-1.8.4.tar.gz" -C "$build/whisper" --strip-components=1
 suffix=""
@@ -54,23 +54,23 @@ jobs="${PRISM_BUILD_JOBS:-4}"
         --disable-protocols --enable-protocol=file,pipe \
         --disable-x86asm "${ffmpeg_platform[@]}"
     make -j "$jobs" ffmpeg"$suffix"
-    cp ffmpeg"$suffix" ffbuild/config.log "$build/"
+    cp ffmpeg"$suffix" "$build/bin/"
 )
 cmake -S "$build/whisper" -B "$build/whisper-build" \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF \
     -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF \
     -DGGML_FMA=OFF -DGGML_F16C=OFF "${whisper_platform[@]}"
 cmake --build "$build/whisper-build" --target whisper-cli --parallel "$jobs"
-cp "$build/whisper-build/bin/whisper-cli$suffix" "$build/"
-strip "$build/ffmpeg$suffix" "$build/whisper-cli$suffix"
+cp "$build/whisper-build/bin/whisper-cli$suffix" "$build/bin/"
+strip "$build/bin/ffmpeg$suffix" "$build/bin/whisper-cli$suffix"
 
 # Test the isolated tools before staging any runtime files.
-"$build/ffmpeg$suffix" -version
-"$build/whisper-cli$suffix" -m "$cache/ggml-tiny-q5_1.bin" \
+"$build/bin/ffmpeg$suffix" -version
+"$build/bin/whisper-cli$suffix" -m "$cache/ggml-tiny-q5_1.bin" \
     -f "$build/whisper/samples/jfk.wav" -l en -oj -of "$build/smoke"
 grep -qi 'fellow americans' "$build/smoke.json"
 
-install -m 755 "$build/ffmpeg$suffix" "$build/whisper-cli$suffix" "$runtime/"
+install -m 755 "$build/bin/ffmpeg$suffix" "$build/bin/whisper-cli$suffix" "$runtime/"
 install -m 644 "$cache/ggml-tiny-q5_1.bin" "$cache/ffmpeg-7.1.4.tar.xz" "$cache/whisper.cpp-1.8.4.tar.gz" "$runtime/"
 install -m 644 "$build/ffmpeg/COPYING.LGPLv2.1" "$runtime/FFmpeg-LGPL-2.1.txt"
 install -m 644 "$build/whisper/LICENSE" "$runtime/whisper.cpp-MIT.txt"
