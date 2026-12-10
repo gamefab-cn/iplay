@@ -45,8 +45,14 @@ jobs:
         run: |
           ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=15 -f lavfi -i sine=frequency=440 -f lavfi -i sine=frequency=880 -map 0:v -map 1:a -map 2:a -t 12 -c:v mpeg4 -c:a aac "$RUNNER_TEMP/prism-smoke.mkv"
           PRISM_TEST_MEDIA="$RUNNER_TEMP/prism-smoke.mkv" cargo test -p prism-media --locked -- --include-ignored
-      - uses: msys2/setup-msys2@v2
+      - uses: actions/cache/restore@v4
+        id: windows-runtime
         if: runner.os == 'Windows'
+        with:
+          path: src-tauri/resources/runtime
+          key: windows-2025-ucrt-runtime-${{ hashFiles('scripts/prepare-runtime.sh', 'scripts/prepare-windows-mpv.sh', 'scripts/Whisper-model-MIT.txt', 'src-tauri/resources/runtime/NOTICE.txt') }}
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows' && steps.windows-runtime.outputs.cache-hit != 'true'
         with:
           msystem: UCRT64
           install: >-
@@ -64,7 +70,7 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/prepare-runtime.sh
       - name: Build Windows subtitle runtime
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.windows-runtime.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
           set -o pipefail
@@ -76,6 +82,11 @@ jobs:
             done
             exit 1
           fi
+      - uses: actions/cache/save@v4
+        if: runner.os == 'Windows' && steps.windows-runtime.outputs.cache-hit != 'true'
+        with:
+          path: src-tauri/resources/runtime
+          key: ${{ steps.windows-runtime.outputs.cache-primary-key }}
       - name: Package desktop application
         run: npm run tauri -- build --bundles ${{ matrix.bundle }}
       - name: Test offline transcription from the packaged binaries

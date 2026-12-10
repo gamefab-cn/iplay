@@ -29,6 +29,7 @@ pub enum Event {
     Other,
 }
 
+const OPTION_NOT_FOUND: c_int = -5;
 const NODE_FLAG: c_int = 3;
 const NODE_INT: c_int = 4;
 const NODE_DOUBLE: c_int = 5;
@@ -156,7 +157,10 @@ impl Mpv {
         .into_iter()
         .chain(initial.iter().copied())
         {
-            player.set_with(player.api.option, key, value)?;
+            // Minimal LGPL builds omit Lua, JavaScript and native plugins.
+            // If a corresponding option is missing, the feature is already unavailable.
+            let optional = value == "no" && matches!(key, "load-scripts" | "osc" | "ytdl");
+            player.set_with(player.api.option, key, value, optional)?;
         }
         player.check(unsafe { (player.api.initialize)(handle.as_ptr()) })?;
         let level = CString::new("error")?;
@@ -169,13 +173,21 @@ impl Mpv {
         function: unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> c_int,
         name: &str,
         value: &str,
+        allow_missing: bool,
     ) -> Result<(), Error> {
-        let (name, value) = (CString::new(name)?, CString::new(value)?);
-        self.check(unsafe { function(self.handle.as_ptr(), name.as_ptr(), value.as_ptr()) })
+        let (encoded_name, value) = (CString::new(name)?, CString::new(value)?);
+        let code = unsafe { function(self.handle.as_ptr(), encoded_name.as_ptr(), value.as_ptr()) };
+        if code == OPTION_NOT_FOUND && allow_missing {
+            return Ok(());
+        }
+        if code < 0 {
+            return Err(Error::Engine(format!("{name}: {}", self.explain(code))));
+        }
+        Ok(())
     }
 
     pub fn set(&self, name: &str, value: &str) -> Result<(), Error> {
-        self.set_with(self.api.set, name, value)
+        self.set_with(self.api.set, name, value, false)
     }
 
     pub fn command(&self, args: &[&str]) -> Result<(), Error> {
