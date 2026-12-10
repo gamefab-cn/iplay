@@ -31,3 +31,16 @@ PATH= "$runtime/whisper-cli$suffix" -m "$runtime/ggml-tiny-q5_1.bin" \
     -f "$temp/decoded.wav" -l en -oj -of "$temp/transcript"
 grep -qi 'fellow americans' "$temp/transcript.json"
 echo "Installer contains a working offline subtitle runtime."
+
+if [[ -n "$suffix" ]]; then
+    test -s "$runtime/mpv-2.dll"
+    test -s "$runtime/mpv-LGPL.txt"
+    test -s "$runtime/mpv-0.40.0.tar.gz"
+    PATH= "$ffmpeg" -nostdin -v error -f lavfi -i testsrc2=size=160x90:rate=15 \
+        -i "$temp/sample.wav" -map 0:v -map 1:a -map 1:a -t 11 \
+        -c:v mpeg4 -c:a pcm_s16le "$temp/playback.mkv"
+    PRISM_TEST_LIBMPV="$(cygpath -w "$runtime/mpv-2.dll")" \
+        PRISM_TEST_MEDIA="$(cygpath -w "$temp/playback.mkv")" \
+        cargo test -p prism-media --locked --test integration native_playback_with_whisper -- --ignored
+    echo "The installed libmpv loads and plays a dual-audio-track fixture."
+fi

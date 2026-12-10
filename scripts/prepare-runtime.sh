@@ -36,7 +36,14 @@ case "$(uname -s)" in
     MINGW*|MSYS*|UCRT*)
         [[ "${MSYSTEM:-}" == UCRT64 ]] || { echo "Use the MSYS2 UCRT64 shell." >&2; exit 1; }
         suffix=.exe
-        ffmpeg_platform=(--enable-w32threads --disable-pthreads --extra-ldflags=-static)
+        fetch mpv-0.40.0.tar.gz 10a0f4654f62140a6dd4d380dcf0bbdbdcf6e697556863dc499c296182f081a3 \
+            https://codeload.github.com/mpv-player/mpv/tar.gz/refs/tags/v0.40.0
+        mkdir -p "$build/mpv"
+        tar -xzf "$cache/mpv-0.40.0.tar.gz" -C "$build/mpv" --strip-components=1
+        ffmpeg_platform=(--enable-w32threads --disable-pthreads --enable-shared --disable-static
+            --enable-network --enable-schannel --enable-protocols
+            --enable-muxer=matroska,wav --enable-encoder=mpeg4,pcm_s16le
+            "--prefix=$(cygpath -m "$build/ffmpeg-install")")
         whisper_platform=(-G Ninja -DCMAKE_EXE_LINKER_FLAGS=-static)
         ;;
     *) echo "Supported packaging hosts are Linux and Windows x64." >&2; exit 1 ;;
@@ -53,8 +60,14 @@ jobs="${PRISM_BUILD_JOBS:-4}"
         --disable-muxers --enable-muxer=wav \
         --disable-protocols --enable-protocol=file,pipe \
         --disable-x86asm "${ffmpeg_platform[@]}"
-    make -j "$jobs" ffmpeg"$suffix"
-    cp ffmpeg"$suffix" "$build/bin/"
+    if [[ -n "$suffix" ]]; then
+        make -j "$jobs"
+        make install
+        cp "$build/ffmpeg-install/bin/ffmpeg.exe" "$build/bin/"
+    else
+        make -j "$jobs" ffmpeg
+        cp ffmpeg "$build/bin/"
+    fi
 )
 cmake -S "$build/whisper" -B "$build/whisper-build" \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF \
@@ -65,7 +78,7 @@ cp "$build/whisper-build/bin/whisper-cli$suffix" "$build/bin/"
 strip "$build/bin/ffmpeg$suffix" "$build/bin/whisper-cli$suffix"
 
 # Test the isolated tools before staging any runtime files.
-"$build/bin/ffmpeg$suffix" -version
+if [[ -z "$suffix" ]]; then "$build/bin/ffmpeg" -version; fi
 "$build/bin/whisper-cli$suffix" -m "$cache/ggml-tiny-q5_1.bin" \
     -f "$build/whisper/samples/jfk.wav" -l en -oj -of "$build/smoke"
 grep -qi 'fellow americans' "$build/smoke.json"
@@ -76,4 +89,8 @@ install -m 644 "$build/ffmpeg/COPYING.LGPLv2.1" "$runtime/FFmpeg-LGPL-2.1.txt"
 install -m 644 "$build/whisper/LICENSE" "$runtime/whisper.cpp-MIT.txt"
 install -m 644 "$repo/scripts/Whisper-model-MIT.txt" "$runtime/Whisper-model-MIT.txt"
 install -m 644 "$repo/scripts/prepare-runtime.sh" "$runtime/prepare-runtime.sh"
+if [[ -n "$suffix" ]]; then
+    bash "$repo/scripts/prepare-windows-mpv.sh" "$build/mpv" "$build/ffmpeg-install" "$build/mpv-build" "$runtime"
+    install -m 644 "$cache/mpv-0.40.0.tar.gz" "$repo/scripts/prepare-windows-mpv.sh" "$runtime/"
+fi
 "$runtime/ffmpeg$suffix" -buildconf > "$runtime/PRISM-BUILD.txt" 2>&1

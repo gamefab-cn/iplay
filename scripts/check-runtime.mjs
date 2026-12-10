@@ -9,6 +9,8 @@ const items = [
   "FFmpeg-LGPL-2.1.txt", "whisper.cpp-MIT.txt", "Whisper-model-MIT.txt",
   "ffmpeg-7.1.4.tar.xz", "whisper.cpp-1.8.4.tar.gz", "PRISM-BUILD.txt",
 ];
+if (suffix) items.push("mpv-2.dll", "mpv-LGPL.txt", "mpv-0.40.0.tar.gz", "MPV-WINDOWS-DEPENDENCIES.txt");
+
 try {
   for (const name of items) {
     const path = fileURLToPath(new URL(name, runtime));
