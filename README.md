@@ -1,31 +1,40 @@
 # 棱镜 Prism
 
-基于 libmpv 的桌面播放器。Qt 界面包含播放队列、AI 画质增强和 AI 实时字幕三块面板。
+基于 **Rust、Tauri 2 和 libmpv** 的桌面播放器，包含播放队列、AI 画质增强和 AI 实时字幕三个工作区。
 
-## 启动
+- **播放**：本地文件、HTTP/HTTPS/RTSP 串流、音轨切换、外挂字幕、倍速、跳转、拖放和全屏。兼容格式取决于所用的 libmpv 构建。
+- **画质**：内置 ArtCNN C4F16 亮度超分、细节增强和同帧分屏。神经超分在画面放大时生效，帧率取决于显卡和源尺寸。
+- **字幕**：FFmpeg 抽取当前本地音轨，whisper.cpp 在本机识别。字幕按媒体时间叠加，可定位转写并导出 SRT。多语言模型支持翻译为英语。
+- **恢复**：保存本地播放队列和最后播放位置，启动后由用户选择恢复播放。串流 URL 不写入队列存档。
 
-需要 Python 3.10+、可用的 libmpv 和 OpenGL 驱动。Debian 13 可安装 `libmpv2` 和 `ffmpeg`。Windows 需要将与 Python 架构一致的 `mpv-2.dll` 及其依赖放在绝对路径下，并将该目录加入 PATH。
+## 安装和开发
 
-```sh
-python -m venv .venv
-# Linux：source .venv/bin/activate
-# Windows PowerShell：.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-python -m prism
-```
+| 平台 | 环境 |
+| --- | --- |
+| Windows x64 | Visual Studio Build Tools 的 C++ 组件、WebView2、x64 mpv-2.dll 及其运行时依赖。DLL 可放在应用目录，或加入系统 PATH。 |
+| Linux x64 | X11 或 XWayland。Debian/Ubuntu 构建需要 libwebkit2gtk-4.1-dev、libgtk-3-dev、libayatana-appindicator3-dev 和 librsvg2-dev。播放需要 libmpv2。 |
 
-也可用 `python -m prism 文件1.mkv 文件2.mp4` 打开本地文件。支持的媒体格式和网络协议取决于安装的 libmpv 构建。Ctrl+O 打开文件，F11 切换全屏，Esc 退出全屏。
+两个平台均使用 rust-toolchain.toml 指定的 Rust 和 Node.js 24。实时字幕另需 PATH 中的 ffmpeg 和 whisper-cli，以及用户在面板中选择的 [GGML 模型](https://huggingface.co/ggerganov/whisper.cpp/tree/main)。可用 ggml-base.bin 起步。语音识别约每 5 秒提交一段，延迟随模型和设备变化。网络串流目前仅支持播放。
 
-## AI 画质增强
+~~~sh
+npm ci
+npm run tauri -- dev
+~~~
 
-在「AI 画质」中启用增强。默认使用内置的 [ArtCNN C4F16](https://github.com/Artoriuz/ArtCNN/tree/0837e5326e710f49e2ab0a8d995da0708047442e)，在渲染输出较源视频放大时运行神经网络亮度超分。这个效果应用于播放画面，输出尺寸由播放器窗口和显示器决定。开启对比后可以拖动画面上的分隔线。
+Windows 和 Linux 分别构建 NSIS 和 Debian 安装包。
 
-ArtCNN 需要支持计算着色器的驱动，实际性能取决于视频尺寸和 GPU。也可以选用内置细节增强，或导入其他 mpv GLSL shader。任意外部 shader 的原画对比需要知道它的处理阶段，因此使用外部 shader 时，对比模式会切换到内置细节增强。ArtCNN 着色器针对 libmpv OpenGL 调整为 FP32 和单通道亮度输出，保留上游 MIT 许可，见 [ArtCNN-LICENSE.txt](prism/shaders/ArtCNN-LICENSE.txt)。
+~~~sh
+npm run tauri -- build --bundles nsis
+npm run tauri -- build --bundles deb
+~~~
 
-## AI 实时字幕
+也可在启动桌面二进制时传递一个或多个本地媒体路径。
 
-1. 安装 `ffmpeg` 和 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 的 `whisper-cli`，将两个程序所在目录加入 PATH。
-2. 下载一个 [Whisper GGML 模型](https://huggingface.co/ggerganov/whisper.cpp/tree/main)。例如 `ggml-base.bin` 支持多语言。
-3. 打开带音轨的本地视频或音频文件。在「AI 字幕」选择模型、识别语言并开启字幕。可以双击转写项跳到对应时间，也可以导出已识别片段为 SRT。
+## 验证与发布
 
-转写全程在本地进行。FFmpeg 按需解码当前音轨，Whisper 以约 5 秒一段处理，延迟取决于模型和设备。切换音轨会重建转写，拖动进度会取消旧识别任务。「翻译为英语」使用多语言 Whisper 模型的语音翻译。字幕功能当前面向本地媒体，网络串流可用 mpv 播放。
+- npm run build 检查 TypeScript 并构建 WebView 资源。
+- cargo test -p prism-media --locked 检查字幕解析和原子导出。提供双音轨 MKV 后，可设置 PRISM_TEST_MEDIA 并加上 -- --include-ignored 运行 libmpv 集成测试。再设置 PRISM_TEST_MODEL、PRISM_TEST_FFMPEG、PRISM_TEST_WHISPER，即可使用包含 JFK 讲话的样片检验真实转写、切轨取消和队列切换。
+- GitHub Actions 构建 Windows 和 Linux 安装包。正式分发需要完成 Windows 签名和显卡、音频设备、长时播放及安装卸载测试，并确认依赖构建的再分发条款。仓库保留 [ArtCNN MIT 许可](src-tauri/resources/shaders/ArtCNN-LICENSE.txt)。
+- 已审核的运行时可放进安装包资源目录的 resources/runtime。发布构建可以用 Tauri 的 --config 将该目录加入资源，应用会优先寻找其中的 libmpv、FFmpeg 和 whisper-cli。
+
+Rust 播放线程独占 libmpv，WebView 通过有限的 Tauri 命令传递操作，字幕工作线程通过带代次标记的有界队列取消旧任务。平台原生窗口接收视频，JavaScript 无需拷贝视频帧。
