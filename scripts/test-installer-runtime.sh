@@ -9,7 +9,7 @@ suffix=""
 case "$installer" in
     *.deb) dpkg-deb -x "$installer" "$temp/package" ;;
     *.exe)
-        7z x -y "-o$temp/package" "$installer" >/dev/null
+        7z x -y "-o$(cygpath -w "$temp/package")" "$(cygpath -w "$installer")" >/dev/null
         suffix=.exe
         ;;
     *) echo "Unsupported installer: $installer" >&2; exit 1 ;;
