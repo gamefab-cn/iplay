@@ -10,7 +10,7 @@ runtime="$4"
 PKG_CONFIG_PATH="$(cygpath -m "$ffmpeg_prefix/lib/pkgconfig")" \
     meson setup "$build" "$source_dir" --wrap-mode=nodownload --buildtype=release \
     -Dgpl=false -Dcplayer=false -Dlibmpv=true -Ddefault_library=shared \
-    -Dauto_features=disabled -Dd3d11=enabled -Dshaderc=enabled -Dspirv-cross=enabled \
+    -Dauto_features=disabled -Dwin32-threads=enabled -Dd3d11=enabled -Dshaderc=enabled -Dspirv-cross=enabled \
     -Dgl=enabled -Dgl-win32=enabled -Dwasapi=enabled
 meson compile -C "$build" --jobs "${PRISM_BUILD_JOBS:-4}"
 mpv="$(find "$build" -maxdepth 1 -type f -iname '*mpv*.dll' -print -quit)"
