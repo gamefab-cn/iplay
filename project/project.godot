@@ -24,4 +24,4 @@ window/subwindows/embed_subwindows=true
 [rendering]
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-environment/defaults/default_clear_color=Color(0.047, 0.055, 0.067, 1)
+environment/defaults/default_clear_color=Color(0.0431373, 0.0588235, 0.0901961, 1)

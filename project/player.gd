@@ -1,18 +1,29 @@
 extends Control
 
 const Playlist = preload("res://playlist.gd")
+const UiTheme = preload("res://ui_theme.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
+const AUDIO_EXTENSIONS := ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"]
 
+@onready var _margin: MarginContainer = %Margin
+@onready var _viewport: PanelContainer = %Viewport
+@onready var _idle_overlay: MarginContainer = %IdleOverlay
+@onready var _emblem_icon: TextureRect = %EmblemIcon
+@onready var _status: Label = %Status
+@onready var _status_sub: Label = %StatusSub
+@onready var _shortcut_hints: HBoxContainer = %ShortcutHints
+@onready var _privacy_corner: Label = %PrivacyCorner
 @onready var _open_button: Button = %Open
 @onready var _play_button: Button = %Play
 @onready var _picture: TextureRect = %Picture
-@onready var _status: Label = %Status
 @onready var _position: HSlider = %Position
 @onready var _time: Label = %Time
 @onready var _files: FileDialog = %Files
 @onready var _private_files = %PrivateFiles
 @onready var _queue_panel: PanelContainer = %QueuePanel
+@onready var _queue_count: Label = %QueueCount
 @onready var _queue_list = %QueueList
+@onready var _controls: HBoxContainer = %Controls
 @onready var _previous: Button = %Previous
 @onready var _next: Button = %Next
 @onready var _add: Button = %AddFiles
@@ -25,6 +36,7 @@ const PRIVATE_MODE_FLAG := "user://private-mode"
 @onready var _fullscreen: Button = %Fullscreen
 @onready var _notice: Label = %Notice
 
+var _icons: Dictionary = {}
 var _queue := Playlist.new()
 var _selected := 0
 var _home := ""
@@ -52,9 +64,14 @@ var _notice_version := 0
 
 
 func _ready() -> void:
+	_icons = UiTheme.create_icons()
+	theme = UiTheme.build_theme(_icons)
+	_apply_icons()
+	UiTheme.populate_shortcut_hints(_shortcut_hints)
+
 	get_window().min_size = Vector2i(480, 320)
 	_fullscreen.pressed.connect(_toggle_fullscreen)
-	%Viewport.gui_input.connect(_video_input)
+	_viewport.gui_input.connect(_video_input)
 	get_window().size_changed.connect(_update_fullscreen_controls)
 	_update_fullscreen_controls()
 	if not ClassDB.class_exists("IplayMedia"):
@@ -118,9 +135,35 @@ func _ready() -> void:
 		_receive_files(arguments)
 
 
+func _apply_icons() -> void:
+	_play_button.icon = _icons["play"]
+	_previous.icon = _icons["prev"]
+	_next.icon = _icons["next"]
+	_frame_back.icon = _icons["frame_back"]
+	_frame_forward.icon = _icons["frame_forward"]
+	_screenshot.icon = _icons["camera"]
+	_fullscreen.icon = _icons["fullscreen"]
+	%Private.icon = _icons["shield"]
+	%QueueToggle.icon = _icons["playlist"]
+	_open_button.icon = _icons["folder"]
+	_add.icon = _icons["plus"]
+	_remove.icon = _icons["trash"]
+	_shuffle.icon = _icons["shuffle"]
+	_emblem_icon.texture = _icons["emblem_ice"]
+
+
+func _set_stage_status(title: String, show_stage: bool, subtitle: String = "", show_shortcuts: bool = false) -> void:
+	_status.text = title
+	_status.visible = show_stage
+	_status_sub.text = subtitle
+	_status_sub.visible = show_stage and not subtitle.is_empty()
+	_shortcut_hints.visible = show_stage and show_shortcuts
+	_idle_overlay.visible = show_stage
+
+
 func _show_startup_error(message: String) -> void:
 	push_error(message)
-	_status.text = message
+	_set_stage_status(message, true)
 	_open_button.disabled = true
 	%Private.disabled = true
 	%QueueToggle.disabled = true
@@ -208,8 +251,7 @@ func _start_media(path: String, automatic: bool = false) -> void:
 	_texture = null
 	_notice.hide()
 	_update_video_tools()
-	_status.text = "正在打开…"
-	_status.show()
+	_set_stage_status("正在打开…", true, path.get_file() if not _private else "")
 	_play_button.disabled = true
 	_position.editable = false
 	_open_error = _media.open_file(path) if FileAccess.file_exists(path) else "找不到文件"
@@ -230,8 +272,10 @@ func _stop_media() -> void:
 	_texture = null
 	_dragging = false
 	get_window().title = "iplay · 隐私模式" if _private else "iplay"
-	_status.text = "隐私模式 · 请选择本地文件" if _private else "拖入媒体，或点击打开文件"
-	_status.show()
+	if _private:
+		_set_stage_status("隐私模式 · 请选择本地文件", true, "文件单独播放，不加入播放列表或保留路径")
+	else:
+		_set_stage_status("拖入媒体，或点击打开文件", true, "支持 MP4 · MKV · MOV · WebM · MP3 · FLAC 等本地媒体", true)
 	_update_controls()
 
 
@@ -241,12 +285,16 @@ func _set_private(enabled: bool, persist: bool = true) -> void:
 		_regular_resume_id = _queue.current if regular_state.get("loaded", false) else 0
 		_regular_resume_position = regular_state.get("position", 0.0)
 	_private = enabled
-	%Private.text = "隐私模式已开启" if enabled else "隐私模式"
+	_viewport.theme_type_variation = &"VideoViewportPrivate" if enabled else &"VideoViewport"
+	_position.theme_type_variation = &"PrivacySlider" if enabled else &""
+	_privacy_corner.visible = enabled
+	_emblem_icon.texture = _icons["emblem_privacy"] if enabled else _icons["emblem_ice"]
+	%Private.icon = _icons["shield_lock"] if enabled else _icons["shield"]
+	_update_fullscreen_controls()
 	_stop_media()
 	_refresh_queue()
 	if persist and not _save_private_mode(enabled):
-		_status.text = "无法保存隐私模式设置，本次切换仅在当前会话生效"
-		_status.show()
+		_set_stage_status("无法保存隐私模式设置，本次切换仅在当前会话生效", true)
 
 
 func _save_private_mode(enabled: bool) -> bool:
@@ -319,14 +367,26 @@ func _set_shuffle(enabled: bool) -> void:
 func _refresh_queue() -> void:
 	var scroll: float = _queue_list.get_v_scroll_bar().value
 	_queue_list.clear()
+	_queue_count.text = "%d 项" % _queue.entries.size()
 	for id in _queue.entries:
 		var path: String = _queue.paths[id]
-		var prefix := "▶ " if id == _queue.current and not _private and not _path.is_empty() else ""
-		if _queue.errors.has(id):
-			prefix = "⚠ "
-		var index: int = _queue_list.add_item(prefix + path.get_file())
+		var is_active := id == _queue.current and not _private and not _path.is_empty()
+		var has_error := _queue.errors.has(id)
+		var is_audio := path.get_extension().to_lower() in AUDIO_EXTENSIONS
+		var item_icon: Texture2D = _icons["warn"] if has_error else (_icons["play"] if is_active else (_icons["music"] if is_audio else _icons["film"]))
+		var index: int = _queue_list.add_item(path.get_file(), item_icon)
 		_queue_list.set_item_metadata(index, id)
-		_queue_list.set_item_tooltip(index, path + ("\n" + _queue.errors[id] if _queue.errors.has(id) else ""))
+		_queue_list.set_item_tooltip(index, path + ("\n" + _queue.errors[id] if has_error else ""))
+		if has_error:
+			_queue_list.set_item_icon_modulate(index, UiTheme.DANGER)
+			_queue_list.set_item_custom_fg_color(index, UiTheme.DANGER_TEXT)
+			_queue_list.set_item_custom_bg_color(index, UiTheme.DANGER_SOFT)
+		elif is_active:
+			_queue_list.set_item_icon_modulate(index, UiTheme.ACCENT)
+			_queue_list.set_item_custom_fg_color(index, UiTheme.TEXT_PRIMARY)
+			_queue_list.set_item_custom_bg_color(index, UiTheme.ACCENT_SOFT)
+		else:
+			_queue_list.set_item_icon_modulate(index, UiTheme.TEXT_MUTED)
 		if id == _selected:
 			_queue_list.select(index)
 	_queue_list.get_v_scroll_bar().set_deferred("value", scroll)
@@ -399,7 +459,10 @@ func _update_controls() -> void:
 			return
 	var can_start_queue := not _private and _path.is_empty() and not _queue.entries.is_empty()
 	_play_button.disabled = not (ready or ended or can_start_queue)
-	_play_button.text = "暂停" if ready and not _state.get("paused", true) else "播放"
+	var playing := ready and not _state.get("paused", true)
+	_play_button.text = "暂停" if playing else "播放"
+	_play_button.icon = _icons["pause"] if playing else _icons["play"]
+	_open_button.theme_type_variation = &"OpenButton" if (ready or not _path.is_empty()) else (&"OpenButtonPrivate" if _private else &"OpenButtonIdle")
 	var duration: float = _state.get("duration", 0.0)
 	_position.editable = ready and duration > 0.0 and _state.get("seekable", false)
 	if not _dragging:
@@ -407,14 +470,12 @@ func _update_controls() -> void:
 		_position.set_value_no_signal(_state.get("position", 0.0))
 	_time.text = "%s / %s" % [_format_time(_position.value), _format_time(duration)]
 	if not error.is_empty():
-		_status.text = "无法播放：" + error
-		_status.show()
+		_set_stage_status("无法播放：" + error, true)
 	elif ready:
-		_status.text = "正在播放音频"
-		_status.visible = not _state.get("video", false)
+		var has_video: bool = _state.get("video", false)
+		_set_stage_status("正在播放音频", not has_video, "" if _private else _path.get_file())
 	elif ended:
-		_status.text = "播放结束"
-		_status.visible = _texture == null
+		_set_stage_status("播放结束", _texture == null)
 
 
 func _advance_after_playback(ended: bool, error: String) -> bool:
@@ -496,7 +557,25 @@ func _toggle_fullscreen() -> void:
 
 func _update_fullscreen_controls() -> void:
 	var fullscreen := _is_fullscreen()
-	_fullscreen.text = "退出全屏" if fullscreen else "全屏"
+	var win_w := get_window().size.x
+	var compact := win_w > 0 and win_w < 740
+	if _icons.has("fullscreen"):
+		_fullscreen.icon = _icons["fullscreen_exit"] if fullscreen else _icons["fullscreen"]
+	_margin.add_theme_constant_override("margin_left", 8 if fullscreen else 14)
+	_margin.add_theme_constant_override("margin_top", 8 if fullscreen else 12)
+	_margin.add_theme_constant_override("margin_right", 8 if fullscreen else 14)
+	_margin.add_theme_constant_override("margin_bottom", 8 if fullscreen else 14)
+	_controls.add_theme_constant_override("separation", 4 if compact else 6)
+	_play_button.custom_minimum_size = Vector2(64 if compact else 82, 34)
+	_screenshot.custom_minimum_size = Vector2(32 if compact else 0, 32)
+	_fullscreen.custom_minimum_size = Vector2(32 if compact else 0, 32)
+	%QueueToggle.custom_minimum_size = Vector2(32 if compact else 0, 32)
+	_open_button.custom_minimum_size = Vector2(34 if compact else 0, 34)
+	_screenshot.text = "" if compact else "截图"
+	_fullscreen.text = "" if compact else ("退出全屏" if fullscreen else "全屏")
+	%Private.text = "" if compact else ("隐私模式已开启" if _private else "隐私模式")
+	%QueueToggle.text = "" if compact else "列表"
+	_open_button.text = "" if compact else "打开文件"
 	%QueueToggle.disabled = fullscreen or _media == null
 	_queue_panel.visible = %QueueToggle.button_pressed and not fullscreen
 

@@ -1,20 +1,8 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene load_steps=4 format=3]
 
 [ext_resource type="Script" path="res://player.gd" id="1"]
 [ext_resource type="Script" path="res://playlist_list.gd" id="2"]
 [ext_resource type="Script" path="res://private_picker.gd" id="3"]
-
-[sub_resource type="StyleBoxFlat" id="VideoBackground"]
-bg_color = Color(0.027, 0.032, 0.041, 1)
-corner_radius_top_left = 10
-corner_radius_top_right = 10
-corner_radius_bottom_left = 10
-corner_radius_bottom_right = 10
-
-[sub_resource type="Theme" id="PlayerTheme"]
-default_font_size = 15
-Label/colors/font_color = Color(0.77, 0.81, 0.86, 1)
-Button/colors/font_color = Color(0.94, 0.96, 0.98, 1)
 
 [node name="Iplay" type="Control"]
 layout_mode = 3
@@ -23,35 +11,35 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-theme = SubResource("PlayerTheme")
 script = ExtResource("1")
 
 [node name="Margin" type="MarginContainer" parent="."]
+unique_name_in_owner = true
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-theme_override_constants/margin_left = 22
-theme_override_constants/margin_top = 18
-theme_override_constants/margin_right = 22
-theme_override_constants/margin_bottom = 18
+theme_override_constants/margin_left = 14
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 14
+theme_override_constants/margin_bottom = 14
 
 [node name="Layout" type="VBoxContainer" parent="Margin"]
 layout_mode = 2
-theme_override_constants/separation = 13
+theme_override_constants/separation = 10
 
 [node name="Content" type="HBoxContainer" parent="Margin/Layout"]
 layout_mode = 2
 size_flags_vertical = 3
-theme_override_constants/separation = 12
+theme_override_constants/separation = 10
 
 [node name="Viewport" type="PanelContainer" parent="Margin/Layout/Content"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-theme_override_styles/panel = SubResource("VideoBackground")
+theme_type_variation = &"VideoViewport"
 
 [node name="Picture" type="TextureRect" parent="Margin/Layout/Content/Viewport"]
 unique_name_in_owner = true
@@ -60,153 +48,198 @@ mouse_filter = 2
 expand_mode = 1
 stretch_mode = 5
 
-[node name="Status" type="Label" parent="Margin/Layout/Content/Viewport"]
+[node name="IdleOverlay" type="MarginContainer" parent="Margin/Layout/Content/Viewport"]
 unique_name_in_owner = true
 layout_mode = 2
 mouse_filter = 2
+theme_override_constants/margin_left = 14
+theme_override_constants/margin_top = 14
+theme_override_constants/margin_right = 14
+theme_override_constants/margin_bottom = 14
+
+[node name="IdleFrame" type="PanelContainer" parent="Margin/Layout/Content/Viewport/IdleOverlay"]
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"IdleDropFrame"
+
+[node name="IdleCenter" type="CenterContainer" parent="Margin/Layout/Content/Viewport/IdleOverlay/IdleFrame"]
+layout_mode = 2
+mouse_filter = 2
+
+[node name="IdleBox" type="VBoxContainer" parent="Margin/Layout/Content/Viewport/IdleOverlay/IdleFrame/IdleCenter"]
+custom_minimum_size = Vector2(340, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+alignment = 1
+
+[node name="EmblemWrap" type="CenterContainer" parent="Margin/Layout/Content/Viewport/IdleOverlay/IdleFrame/IdleCenter/IdleBox"]
+layout_mode = 2
+mouse_filter = 2
+
+[node name="EmblemCard" type="PanelContainer" parent="Margin/Layout/Content/Viewport/IdleOverlay/IdleFrame/IdleCenter/IdleBox/EmblemWrap"]
+custom_minimum_size = Vector2(68, 68)
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"EmblemCard"
+
+[node name="EmblemIcon" type="TextureRect" parent="Margin/Layout/Content/Viewport/IdleOverlay/IdleFrame/IdleCenter/IdleBox/EmblemWrap/EmblemCard"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+size_flags_horizontal = 4
+size_flags_vertical = 4
+mouse_filter = 2
+stretch_mode = 5
+
+[node name="Status" type="Label" parent="Margin/Layout/Content/Viewport/IdleOverlay/IdleFrame/IdleCenter/IdleBox"]
+unique_name_in_owner = true
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"StatusTitle"
 text = "拖入媒体，或点击打开文件"
 horizontal_alignment = 1
-vertical_alignment = 1
 autowrap_mode = 2
 
-[node name="Notice" type="Label" parent="Margin/Layout/Content/Viewport"]
+[node name="StatusSub" type="Label" parent="Margin/Layout/Content/Viewport/IdleOverlay/IdleFrame/IdleCenter/IdleBox"]
+unique_name_in_owner = true
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"StatusSubtitle"
+text = "支持 MP4 · MKV · MOV · WebM · MP3 · FLAC 等本地媒体"
+horizontal_alignment = 1
+autowrap_mode = 2
+
+[node name="ShortcutHints" type="HBoxContainer" parent="Margin/Layout/Content/Viewport/IdleOverlay/IdleFrame/IdleCenter/IdleBox"]
+unique_name_in_owner = true
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 12
+alignment = 1
+
+[node name="ViewportOverlays" type="MarginContainer" parent="Margin/Layout/Content/Viewport"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 12
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 12
+
+[node name="PrivacyCorner" type="Label" parent="Margin/Layout/Content/Viewport/ViewportOverlays"]
 unique_name_in_owner = true
 visible = false
 layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 0
 mouse_filter = 2
-theme_override_colors/font_color = Color(1, 1, 1, 1)
-theme_override_colors/font_outline_color = Color(0.027, 0.032, 0.041, 1)
-theme_override_constants/outline_size = 8
+theme_type_variation = &"PrivacyBadge"
+text = "隐私模式"
+
+[node name="Notice" type="Label" parent="Margin/Layout/Content/Viewport/ViewportOverlays"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+size_flags_horizontal = 4
+size_flags_vertical = 0
+mouse_filter = 2
+theme_type_variation = &"NoticePill"
 horizontal_alignment = 1
-vertical_alignment = 0
-autowrap_mode = 2
 
 [node name="QueuePanel" type="PanelContainer" parent="Margin/Layout/Content"]
 unique_name_in_owner = true
 visible = false
-custom_minimum_size = Vector2(224, 0)
+custom_minimum_size = Vector2(256, 0)
 layout_mode = 2
+theme_type_variation = &"QueueCard"
 
-[node name="Padding" type="MarginContainer" parent="Margin/Layout/Content/QueuePanel"]
-layout_mode = 2
-theme_override_constants/margin_left = 10
-theme_override_constants/margin_top = 9
-theme_override_constants/margin_right = 10
-theme_override_constants/margin_bottom = 9
-
-[node name="Queue" type="VBoxContainer" parent="Margin/Layout/Content/QueuePanel/Padding"]
-layout_mode = 2
-theme_override_constants/separation = 6
-
-[node name="QueueTitle" type="Label" parent="Margin/Layout/Content/QueuePanel/Padding/Queue"]
-layout_mode = 2
-text = "播放列表"
-
-[node name="QueueList" type="ItemList" parent="Margin/Layout/Content/QueuePanel/Padding/Queue"]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_vertical = 3
-text_overrun_behavior = 3
-script = ExtResource("2")
-
-[node name="QueueActions" type="HBoxContainer" parent="Margin/Layout/Content/QueuePanel/Padding/Queue"]
-layout_mode = 2
-theme_override_constants/separation = 6
-
-[node name="AddFiles" type="Button" parent="Margin/Layout/Content/QueuePanel/Padding/Queue/QueueActions"]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-text = "添加文件"
-
-[node name="RemoveItem" type="Button" parent="Margin/Layout/Content/QueuePanel/Padding/Queue/QueueActions"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "移除"
-
-[node name="QueueModes" type="HBoxContainer" parent="Margin/Layout/Content/QueuePanel/Padding/Queue"]
-layout_mode = 2
-theme_override_constants/separation = 6
-
-[node name="RepeatMode" type="OptionButton" parent="Margin/Layout/Content/QueuePanel/Padding/Queue/QueueModes"]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-
-[node name="Shuffle" type="CheckButton" parent="Margin/Layout/Content/QueuePanel/Padding/Queue/QueueModes"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "随机"
-
-[node name="VideoTools" type="HBoxContainer" parent="Margin/Layout"]
+[node name="Queue" type="VBoxContainer" parent="Margin/Layout/Content/QueuePanel"]
 layout_mode = 2
 theme_override_constants/separation = 8
 
-[node name="FrameBack" type="Button" parent="Margin/Layout/VideoTools"]
+[node name="QueueHeader" type="HBoxContainer" parent="Margin/Layout/Content/QueuePanel/Queue"]
+layout_mode = 2
+theme_override_constants/separation = 7
+
+[node name="QueueTitle" type="Label" parent="Margin/Layout/Content/QueuePanel/Queue/QueueHeader"]
+layout_mode = 2
+theme_type_variation = &"SectionTitle"
+text = "播放列表"
+
+[node name="QueueCount" type="Label" parent="Margin/Layout/Content/QueuePanel/Queue/QueueHeader"]
 unique_name_in_owner = true
 layout_mode = 2
-disabled = true
-text = "前一帧"
-tooltip_text = "后退一帧（逗号键）"
+theme_type_variation = &"CountBadge"
+text = "0 项"
 
-[node name="FrameForward" type="Button" parent="Margin/Layout/VideoTools"]
-unique_name_in_owner = true
-layout_mode = 2
-disabled = true
-text = "后一帧"
-tooltip_text = "前进一帧（句号键）"
-
-[node name="Screenshot" type="Button" parent="Margin/Layout/VideoTools"]
-unique_name_in_owner = true
-layout_mode = 2
-disabled = true
-text = "截图"
-tooltip_text = "保存当前视频画面（S）"
-
-[node name="Fullscreen" type="Button" parent="Margin/Layout/VideoTools"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "全屏"
-tooltip_text = "切换全屏（F11 或双击画面）"
-
-[node name="ToolsSpacer" type="Control" parent="Margin/Layout/VideoTools"]
+[node name="QueueHeaderSpacer" type="Control" parent="Margin/Layout/Content/QueuePanel/Queue/QueueHeader"]
 layout_mode = 2
 size_flags_horizontal = 3
 mouse_filter = 2
 
-[node name="Private" type="CheckButton" parent="Margin/Layout/VideoTools"]
+[node name="QueueHint" type="Label" parent="Margin/Layout/Content/QueuePanel/Queue/QueueHeader"]
+layout_mode = 2
+theme_type_variation = &"MutedHint"
+text = "拖动排序"
+
+[node name="QueueList" type="ItemList" parent="Margin/Layout/Content/QueuePanel/Queue"]
 unique_name_in_owner = true
 layout_mode = 2
-text = "隐私模式"
-tooltip_text = "私密文件不会加入播放列表或保留打开位置"
+size_flags_vertical = 3
+text_overrun_behavior = 3
+fixed_icon_size = Vector2i(14, 14)
+script = ExtResource("2")
 
-[node name="Controls" type="HBoxContainer" parent="Margin/Layout"]
+[node name="QueueDivider" type="HSeparator" parent="Margin/Layout/Content/QueuePanel/Queue"]
+layout_mode = 2
+
+[node name="QueueActions" type="HBoxContainer" parent="Margin/Layout/Content/QueuePanel/Queue"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="AddFiles" type="Button" parent="Margin/Layout/Content/QueuePanel/Queue/QueueActions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 30)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "添加文件"
+
+[node name="RemoveItem" type="Button" parent="Margin/Layout/Content/QueuePanel/Queue/QueueActions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 30)
+layout_mode = 2
+theme_type_variation = &"SubtleButton"
+text = "移除"
+
+[node name="QueueModes" type="HBoxContainer" parent="Margin/Layout/Content/QueuePanel/Queue"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="RepeatMode" type="OptionButton" parent="Margin/Layout/Content/QueuePanel/Queue/QueueModes"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 30)
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="Shuffle" type="CheckButton" parent="Margin/Layout/Content/QueuePanel/Queue/QueueModes"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 30)
+layout_mode = 2
+text = "随机"
+
+[node name="ControlDeck" type="PanelContainer" parent="Margin/Layout"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"ControlDeck"
+
+[node name="DeckLayout" type="VBoxContainer" parent="Margin/Layout/ControlDeck"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="TimelineRow" type="HBoxContainer" parent="Margin/Layout/ControlDeck/DeckLayout"]
 layout_mode = 2
 theme_override_constants/separation = 12
 
-[node name="Play" type="Button" parent="Margin/Layout/Controls"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(72, 38)
-layout_mode = 2
-disabled = true
-text = "播放"
-tooltip_text = "空格键"
-
-[node name="Previous" type="Button" parent="Margin/Layout/Controls"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "‹"
-tooltip_text = "上一项"
-disabled = true
-
-[node name="Next" type="Button" parent="Margin/Layout/Controls"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "›"
-tooltip_text = "下一项"
-disabled = true
-
-[node name="Position" type="HSlider" parent="Margin/Layout/Controls"]
+[node name="Position" type="HSlider" parent="Margin/Layout/ControlDeck/DeckLayout/TimelineRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
@@ -215,26 +248,109 @@ max_value = 0.0
 step = 0.01
 editable = false
 
-[node name="Time" type="Label" parent="Margin/Layout/Controls"]
+[node name="Time" type="Label" parent="Margin/Layout/ControlDeck/DeckLayout/TimelineRow"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(112, 0)
+custom_minimum_size = Vector2(96, 0)
 layout_mode = 2
+theme_type_variation = &"Timecode"
 text = "00:00 / 00:00"
 horizontal_alignment = 2
 
-[node name="QueueToggle" type="Button" parent="Margin/Layout/Controls"]
+[node name="Controls" type="HBoxContainer" parent="Margin/Layout/ControlDeck/DeckLayout"]
 unique_name_in_owner = true
 layout_mode = 2
-toggle_mode = true
-text = "列表"
-tooltip_text = "显示播放列表"
+theme_override_constants/separation = 6
 
-[node name="Open" type="Button" parent="Margin/Layout/Controls"]
+[node name="Previous" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(100, 38)
+custom_minimum_size = Vector2(32, 32)
 layout_mode = 2
-text = "打开文件"
+tooltip_text = "上一项"
+disabled = true
+theme_type_variation = &"GhostIconButton"
+
+[node name="Play" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(82, 34)
+layout_mode = 2
+tooltip_text = "空格键"
+disabled = true
+theme_type_variation = &"PrimaryButton"
+text = "播放"
+
+[node name="Next" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(32, 32)
+layout_mode = 2
+tooltip_text = "下一项"
+disabled = true
+theme_type_variation = &"GhostIconButton"
+
+[node name="ToolsDivider" type="VSeparator" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+custom_minimum_size = Vector2(8, 18)
+layout_mode = 2
+size_flags_vertical = 4
+
+[node name="FrameBack" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(32, 32)
+layout_mode = 2
+tooltip_text = "后退一帧（逗号键）"
+disabled = true
+theme_type_variation = &"SubtleIconButton"
+
+[node name="FrameForward" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(32, 32)
+layout_mode = 2
+tooltip_text = "前进一帧（句号键）"
+disabled = true
+theme_type_variation = &"SubtleIconButton"
+
+[node name="Screenshot" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+tooltip_text = "保存当前视频画面（S）"
+disabled = true
+text = "截图"
+
+[node name="Fullscreen" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+tooltip_text = "切换全屏（F11 或双击画面）"
+text = "全屏"
+
+[node name="ToolsSpacer" type="Control" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="Private" type="CheckButton" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+tooltip_text = "私密文件不会加入播放列表或保留打开位置"
+theme_type_variation = &"PrivacySwitch"
+text = "隐私模式"
+
+[node name="QueueToggle" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+tooltip_text = "显示播放列表"
+toggle_mode = true
+theme_type_variation = &"TogglePillButton"
+text = "列表"
+
+[node name="Open" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 34)
+layout_mode = 2
 tooltip_text = "Ctrl+O"
+theme_type_variation = &"OpenButtonIdle"
+text = "打开文件"
 
 [node name="Files" type="FileDialog" parent="."]
 unique_name_in_owner = true
@@ -259,31 +375,39 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-theme_override_constants/separation = 7
+theme_override_constants/separation = 10
 
 [node name="PrivateToolbar" type="HBoxContainer" parent="PrivateFiles/PrivateBody"]
 layout_mode = 2
+theme_override_constants/separation = 8
 
 [node name="PrivateDrives" type="OptionButton" parent="PrivateFiles/PrivateBody/PrivateToolbar"]
 unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
 
 [node name="PrivateUp" type="Button" parent="PrivateFiles/PrivateBody/PrivateToolbar"]
 unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
 text = "上一级"
 
 [node name="PrivateLocation" type="LineEdit" parent="PrivateFiles/PrivateBody/PrivateToolbar"]
 unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
 size_flags_horizontal = 3
+theme_type_variation = &"PrivateLineEdit"
 placeholder_text = "文件夹或媒体路径"
 
 [node name="PrivateItems" type="ItemList" parent="PrivateFiles/PrivateBody"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 3
+theme_type_variation = &"PrivateItemList"
+fixed_icon_size = Vector2i(15, 15)
 
 [node name="PrivateMessage" type="Label" parent="PrivateFiles/PrivateBody"]
 unique_name_in_owner = true
 layout_mode = 2
+theme_type_variation = &"MutedHint"
