@@ -10,6 +10,8 @@ iGodot 负责桌面界面，libmpv 负责解码和播放。支持的显卡和编
 
 ## 开发与打包
 
+Windows 打包工作流仅在确认需要打包后，从 GitHub Actions 手动触发。
+
 1. 安装 Python 3.12 x64、Visual Studio Build Tools 的 C++ 桌面组件，以及 MSYS2 UCRT64 工具链。构建运行库所需的 MSYS2 包列在 [.github/workflows/windows.yml](.github/workflows/windows.yml)。
 2. 在 MSYS2 UCRT64 终端执行 `bash scripts/prepare-windows-runtime.sh`，生成 `.build/windows-runtime/`。
 3. 在 Windows PowerShell 运行 `python -m pip install scons==4.11.1` 和 `python scripts/build.py`。
