@@ -4,6 +4,7 @@ const DisplayScale = preload("res://display_scale.gd")
 
 
 func _ready() -> void:
+	get_window().size = Vector2i(960, 600)
 	var app: Control = load("res://main.tscn").instantiate()
 	add_child(app)
 	var media: Object = app.get("_media")
@@ -17,7 +18,7 @@ func _ready() -> void:
 			break
 	var texture: ImageTexture = app.get("_texture")
 	if texture == null or texture.get_size() != Vector2(640, 360):
-		_fail("Video was not rendered: " + str(media.snapshot()))
+		_fail("Video was not rendered at 640x360 (got %s): %s" % [texture.get_size() if texture != null else Vector2.ZERO, media.snapshot()])
 		return
 
 	var image := texture.get_image()
