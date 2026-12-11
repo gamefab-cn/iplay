@@ -14,6 +14,7 @@ var _path := ""
 var _state: Dictionary = {}
 var _poll_elapsed := 0.0
 var _dragging := false
+var _space_down := false
 
 
 func _ready() -> void:
@@ -39,6 +40,7 @@ func _ready() -> void:
 	_play_button.pressed.connect(_toggle_play)
 	_files.file_selected.connect(_open_file)
 	get_window().files_dropped.connect(_files_dropped)
+	get_window().focus_exited.connect(func() -> void: _space_down = false)
 	_position.drag_started.connect(func() -> void: _dragging = true)
 	_position.drag_ended.connect(_seek_after_drag)
 	_position.value_changed.connect(_seek_with_keyboard)
@@ -142,16 +144,29 @@ func _update_controls() -> void:
 		_status.visible = _texture == null
 
 
+func _input(event: InputEvent) -> void:
+	if not event is InputEventKey or event.keycode != KEY_SPACE:
+		return
+	if not event.pressed:
+		_space_down = false
+	if _media == null or _files.visible:
+		return
+
+	# Keep both halves of the keystroke away from the focused button.
+	get_viewport().set_input_as_handled()
+	if not event.pressed or event.echo or _space_down:
+		return
+	_space_down = true
+	if not _play_button.disabled:
+		_toggle_play()
+
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	if _media == null or not event is InputEventKey or not event.pressed or event.echo:
 		return
 	if event.keycode == KEY_O and event.ctrl_pressed:
+		get_viewport().set_input_as_handled()
 		_choose_file()
-	elif event.keycode == KEY_SPACE and not _play_button.disabled:
-		_toggle_play()
-	else:
-		return
-	get_viewport().set_input_as_handled()
 
 
 func _format_time(time: float) -> String:

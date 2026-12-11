@@ -23,9 +23,12 @@ func _ready() -> void:
 		_fail("The video texture does not contain the test bars.")
 		return
 
-	app.call("_toggle_play")
-	if not media.snapshot().paused:
-		_fail("Could not pause playback.")
+	var open_button: Button = app.get_node("%Open")
+	var files: FileDialog = app.get_node("%Files")
+	open_button.grab_focus()
+	_press_space()
+	if not media.snapshot().paused or files.visible:
+		_fail("Space did not pause playback with the Open button focused.")
 		return
 	media.seek(1.25)
 	await get_tree().create_timer(0.4).timeout
@@ -33,16 +36,18 @@ func _ready() -> void:
 		_fail("Could not seek: " + str(media.snapshot()))
 		return
 
-	app.call("_toggle_play")
+	var play_button: Button = app.get_node("%Play")
+	play_button.grab_focus()
+	_press_space()
 	if media.snapshot().paused:
-		_fail("Could not resume playback.")
+		_fail("Space did not resume playback with the Play button focused.")
 		return
 	media.seek(float(media.snapshot().duration) - 0.2)
 	await get_tree().create_timer(1.2).timeout
 	if not media.snapshot().finished:
 		_fail("End of file was not detected: " + str(media.snapshot()))
 		return
-	app.call("_toggle_play")
+	_press_space()
 	await get_tree().create_timer(0.5).timeout
 	if not media.snapshot().loaded:
 		_fail("Could not replay the media.")
@@ -50,6 +55,20 @@ func _ready() -> void:
 
 	print("Windows x64 playback passed: decoded video, pause, seek, resume and replay.")
 	get_tree().quit()
+
+
+func _press_space() -> void:
+	var key := InputEventKey.new()
+	key.keycode = KEY_SPACE
+	key.pressed = true
+	# Exercise a duplicate press and the OS auto-repeat before releasing.
+	get_window().push_input(key)
+	get_window().push_input(key)
+	key.echo = true
+	get_window().push_input(key)
+	key.echo = false
+	key.pressed = false
+	get_window().push_input(key)
 
 
 func _fail(message: String) -> void:
