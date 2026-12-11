@@ -6,6 +6,7 @@ const DisplayScale = preload("res://display_scale.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
 const SOFTWARE_DECODE_FLAG := "user://software-decode"
 const AUDIO_EXTENSIONS := ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"]
+const VIDEO_CLICK_DELAY := 0.25
 
 @onready var _margin: MarginContainer = %Margin
 @onready var _viewport: PanelContainer = %Viewport
@@ -69,6 +70,7 @@ var _space_down := false
 var _frame_stepping := false
 var _windowed_mode := Window.MODE_WINDOWED
 var _notice_version := 0
+var _video_click_version := 0
 var _ui_scale := 1.0
 var _applying_scale := false
 
@@ -262,6 +264,7 @@ func _open_private_file(path: String) -> void:
 
 
 func _start_media(path: String, automatic: bool = false) -> void:
+	_video_click_version += 1
 	_path = path
 	_frame_stepping = false
 	_advanced_automatically = automatic
@@ -293,6 +296,7 @@ func _start_media(path: String, automatic: bool = false) -> void:
 
 
 func _stop_media() -> void:
+	_video_click_version += 1
 	_media.stop()
 	_path = ""
 	_frame_stepping = false
@@ -495,6 +499,7 @@ func _update_queue_buttons() -> void:
 
 
 func _toggle_play() -> void:
+	_video_click_version += 1
 	if _state.get("loaded", false):
 		_frame_stepping = false
 		_media.toggle_pause()
@@ -789,9 +794,28 @@ func _refresh_embedded_dialogs() -> void:
 
 
 func _video_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and event.double_click:
+	if not event is InputEventMouseButton or event.button_index != MOUSE_BUTTON_LEFT or not event.pressed:
+		return
+	if _files.visible or _private_files.visible:
+		return
+	get_viewport().set_input_as_handled()
+	_video_click_version += 1
+	if event.double_click:
 		_toggle_fullscreen()
-		get_viewport().set_input_as_handled()
+		return
+	if _media == null or _play_button.disabled:
+		return
+	var version: int = _video_click_version
+	_schedule_video_click_toggle(version)
+
+
+func _schedule_video_click_toggle(version: int) -> void:
+	await get_tree().create_timer(VIDEO_CLICK_DELAY).timeout
+	if _video_click_version != version:
+		return
+	if _media == null or _play_button.disabled or _files.visible or _private_files.visible:
+		return
+	_toggle_play()
 
 
 func _input(event: InputEvent) -> void:

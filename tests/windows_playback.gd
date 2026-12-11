@@ -60,6 +60,9 @@ func _ready() -> void:
 		_fail("Could not replay the media.")
 		return
 
+	if not await _check_video_click(app, media):
+		return
+
 	if not _check_display_scale(app):
 		return
 
@@ -345,6 +348,38 @@ func _check_portrait_and_viewport_scaling(app: Control, media: Object) -> bool:
 		return _fail_check("Paused viewport resize did not rescale portrait video to 360x640: " + str(actual_resized.get_size() if actual_resized != null else Vector2.ZERO))
 
 	app.call("_sync_video_viewport_size")
+	return true
+
+
+func _check_video_click(app: Control, media: Object) -> bool:
+	if bool(media.snapshot().get("paused", true)):
+		return _fail_check("Media should be playing before checking single-click toggle.")
+
+	var send_click := func(is_double: bool) -> void:
+		var click := InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = true
+		click.double_click = is_double
+		app.call("_video_input", click)
+
+	send_click.call(false)
+	await get_tree().create_timer(0.35).timeout
+	if not bool(media.snapshot().get("paused", false)):
+		return _fail_check("Single-clicking the video viewport did not pause playback.")
+
+	send_click.call(false)
+	await get_tree().create_timer(0.35).timeout
+	if bool(media.snapshot().get("paused", true)):
+		return _fail_check("Single-clicking the video viewport did not resume playback.")
+
+	send_click.call(false)
+	await get_tree().create_timer(0.05).timeout
+	send_click.call(true)
+	await get_tree().create_timer(0.35).timeout
+	if bool(media.snapshot().get("paused", true)):
+		return _fail_check("Double-clicking the video viewport should toggle fullscreen without pausing.")
+	if bool(app.call("_is_fullscreen")):
+		app.call("_toggle_fullscreen")
 	return true
 
 
