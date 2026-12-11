@@ -1,0 +1,60 @@
+name: Windows x64
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - uses: actions/cache@v4
+        id: runtime
+        with:
+          path: .build/windows-runtime
+          key: windows-2025-iplay-runtime-${{ hashFiles('scripts/prepare-windows-runtime.sh') }}
+
+      - uses: msys2/setup-msys2@v2
+        if: steps.runtime.outputs.cache-hit != 'true'
+        with:
+          msystem: UCRT64
+          install: >-
+            curl diffutils make tar xz
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-spirv-cross
+
+      - name: Build bundled libmpv and FFmpeg
+        if: steps.runtime.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: bash scripts/prepare-windows-runtime.sh
+
+      - name: Compile Windows x64 GDExtension
+        run: |
+          python -m pip install scons==4.11.1
+          python scripts/build.py -j 4
+
+      - name: Export Windows player and test local playback
+        run: python scripts/package-windows.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iplay-windows-x64
+          path: dist/iplay-windows-x64.zip
+          if-no-files-found: error

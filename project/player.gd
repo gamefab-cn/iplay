@@ -43,6 +43,7 @@ func _ready() -> void:
 
 
 func _show_startup_error(message: String) -> void:
+	push_error(message)
 	_status.text = message
 	_open_button.disabled = true
 	set_process(false)
@@ -138,7 +139,7 @@ func _update_controls() -> void:
 func _unhandled_key_input(event: InputEvent) -> void:
 	if _media == null or not event is InputEventKey or not event.pressed or event.echo:
 		return
-	if event.keycode == KEY_O and (event.ctrl_pressed or event.meta_pressed):
+	if event.keycode == KEY_O and event.ctrl_pressed:
 		_choose_file()
 	elif event.keycode == KEY_SPACE and not _play_button.disabled:
 		_toggle_play()

@@ -46,16 +46,16 @@ def unpack(name, url, expected):
 
 
 if __name__ == "__main__":
+    if sys.platform != "win32":
+        raise SystemExit("Use the Windows x64 build environment.")
     BUILD.mkdir(exist_ok=True)
     for dependency, (url, expected) in SOURCES.items():
         unpack(dependency, url, expected)
-    platform = {"linux": "linux", "win32": "windows"}.get(sys.platform)
-    if platform is None:
-        raise SystemExit("This project currently builds on Linux and Windows x86_64.")
     scons = shutil.which("scons")
     if scons is None:
         raise SystemExit("SCons is required. Install it with python -m pip install scons.")
     subprocess.run([
-        scons, f"platform={platform}", "arch=x86_64", "target=template_release", "api_version=4.8", "deprecated=no",
+        scons, "platform=windows", "arch=x86_64", "target=template_release",
+        "api_version=4.8", "deprecated=no", "use_static_cpp=yes",
         f"build_profile={ROOT / 'native' / 'api-profile.json'}", *sys.argv[1:],
     ], cwd=ROOT / "native", check=True)

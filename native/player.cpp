@@ -11,25 +11,17 @@
 #include <cstdint>
 #include <vector>
 
-#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
 
 using namespace godot;
 
 class IplayMedia : public RefCounted {
     GDCLASS(IplayMedia, RefCounted)
 
-#ifdef _WIN32
     HMODULE library = nullptr;
-#else
-    void *library = nullptr;
-#endif
     mpv_handle *player = nullptr;
     mpv_render_context *renderer = nullptr;
     bool loading = false;
@@ -56,11 +48,7 @@ class IplayMedia : public RefCounted {
 
     template <class Pointer>
     bool resolve(Pointer &target, const char *name) {
-#ifdef _WIN32
         target = reinterpret_cast<Pointer>(GetProcAddress(library, name));
-#else
-        target = reinterpret_cast<Pointer>(dlsym(library, name));
-#endif
         return target != nullptr;
     }
 
@@ -74,11 +62,7 @@ class IplayMedia : public RefCounted {
             player = nullptr;
         }
         if (library) {
-#ifdef _WIN32
             FreeLibrary(library);
-#else
-            dlclose(library);
-#endif
             library = nullptr;
         }
     }
@@ -115,7 +99,6 @@ public:
         if (renderer) {
             return {};
         }
-#ifdef _WIN32
         for (const String &name : {String("mpv-2.dll"), String("libmpv-2.dll")}) {
             const Char16String path = app_directory.path_join(name).utf16();
             library = LoadLibraryExW(reinterpret_cast<const wchar_t *>(path.get_data()),
@@ -124,16 +107,8 @@ public:
                 break;
             }
         }
-#else
-        (void)app_directory;
-        library = dlopen("libmpv.so.2", RTLD_NOW | RTLD_LOCAL);
-#endif
         if (!library) {
-#ifdef _WIN32
-            return "缺少 libmpv。请将 x64 mpv-2.dll 和依赖放在应用旁。";
-#else
-            return "缺少 libmpv。请安装 libmpv.so.2 对应的系统软件包。";
-#endif
+            return "无法加载 libmpv。请完整解压 Windows x64 播放器压缩包。";
         }
 #define RESOLVE(name) if (!resolve(name##_fn, #name)) { close(); return "libmpv 缺少 " #name; }
         IPLAY_MPV_API(RESOLVE)
@@ -149,7 +124,7 @@ public:
         }
         const char *options[][2] = {
             {"config", "no"}, {"terminal", "no"}, {"idle", "yes"}, {"vo", "libmpv"},
-            {"hwdec", "no"}, {"load-unsafe-playlists", "no"},
+            {"hwdec", silent ? "no" : "auto-copy"}, {"load-unsafe-playlists", "no"},
             {"load-scripts", "no"}, {"osc", "no"}, {"ytdl", "no"},
         };
         for (const auto &option : options) {

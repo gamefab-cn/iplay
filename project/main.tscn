@@ -55,7 +55,7 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(100, 38)
 layout_mode = 2
 text = "打开文件"
-tooltip_text = "Ctrl+O / ⌘O"
+tooltip_text = "Ctrl+O"
 
 [node name="Viewport" type="PanelContainer" parent="Margin/Layout"]
 layout_mode = 2

@@ -3,5 +3,4 @@ entry_symbol = "iplay_media_init"
 compatibility_minimum = "4.8"
 
 [libraries]
-linux.x86_64 = "res://bin/libiplay_media.so"
 windows.x86_64 = "res://bin/iplay_media.dll"
