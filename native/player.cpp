@@ -92,6 +92,7 @@ protected:
         ClassDB::bind_method(D_METHOD("stop"), &IplayMedia::stop);
         ClassDB::bind_method(D_METHOD("toggle_pause"), &IplayMedia::toggle_pause);
         ClassDB::bind_method(D_METHOD("seek", "seconds"), &IplayMedia::seek);
+        ClassDB::bind_method(D_METHOD("step_frame", "forward"), &IplayMedia::step_frame);
         ClassDB::bind_method(D_METHOD("snapshot"), &IplayMedia::snapshot);
         ClassDB::bind_method(D_METHOD("next_frame"), &IplayMedia::next_frame);
     }
@@ -224,6 +225,19 @@ public:
             const char *args[] = {"seek", position.get_data(), "absolute", nullptr};
             mpv_command_fn(player, args);
         }
+    }
+
+    String step_frame(bool forward) {
+        if (!player || !loaded || number("width") <= 0.0) {
+            return "当前没有可逐帧播放的视频。";
+        }
+        if (!forward && !flag("seekable")) {
+            return "当前视频无法定位到上一帧。";
+        }
+        const char *next[] = {"frame-step", "1", "mute", nullptr};
+        const char *previous[] = {"frame-back-step", nullptr};
+        const int code = mpv_command_fn(player, forward ? next : previous);
+        return code < 0 ? describe(code) : String();
     }
 
     Dictionary snapshot() {

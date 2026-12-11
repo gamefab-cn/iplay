@@ -19,6 +19,11 @@ const PRIVATE_MODE_FLAG := "user://private-mode"
 @onready var _remove: Button = %RemoveItem
 @onready var _repeat: OptionButton = %RepeatMode
 @onready var _shuffle: CheckButton = %Shuffle
+@onready var _frame_back: Button = %FrameBack
+@onready var _frame_forward: Button = %FrameForward
+@onready var _screenshot: Button = %Screenshot
+@onready var _fullscreen: Button = %Fullscreen
+@onready var _notice: Label = %Notice
 
 var _queue := Playlist.new()
 var _selected := 0
@@ -41,10 +46,17 @@ var _state: Dictionary = {}
 var _poll_elapsed := 0.0
 var _dragging := false
 var _space_down := false
+var _frame_stepping := false
+var _windowed_mode := Window.MODE_WINDOWED
+var _notice_version := 0
 
 
 func _ready() -> void:
 	get_window().min_size = Vector2i(480, 320)
+	_fullscreen.pressed.connect(_toggle_fullscreen)
+	%Viewport.gui_input.connect(_video_input)
+	get_window().size_changed.connect(_update_fullscreen_controls)
+	_update_fullscreen_controls()
 	if not ClassDB.class_exists("IplayMedia"):
 		_show_startup_error("播放扩展尚未构建，请先运行 scripts/build.py。")
 		return
@@ -57,12 +69,16 @@ func _ready() -> void:
 		_show_startup_error(error)
 		return
 	_media = media
+	_update_fullscreen_controls()
 	_home = OS.get_environment("USERPROFILE")
 	if _home.is_empty() or not DirAccess.dir_exists_absolute(_home):
 		_home = OS.get_user_data_dir()
 	_files.current_dir = _home
 	_open_button.pressed.connect(_choose_file)
 	_play_button.pressed.connect(_toggle_play)
+	_frame_back.pressed.connect(func() -> void: _step_frame(false))
+	_frame_forward.pressed.connect(func() -> void: _step_frame(true))
+	_screenshot.pressed.connect(_take_screenshot)
 	_files.files_selected.connect(_receive_selection)
 	# FileDialog returns files in list order; keep the order they were selected.
 	for list: ItemList in _files.get_vbox().find_children("*", "ItemList", true, false):
@@ -73,7 +89,7 @@ func _ready() -> void:
 			break
 	_private_files.file_chosen.connect(_open_private_file)
 	%Private.toggled.connect(_set_private)
-	%QueueToggle.toggled.connect(func(open: bool) -> void: _queue_panel.visible = open)
+	%QueueToggle.toggled.connect(func(_open: bool) -> void: _update_fullscreen_controls())
 	_queue_list.item_selected.connect(_select_queue_item)
 	_queue_list.item_activated.connect(func(index: int) -> void: _play_selected(_queue.entries[index]))
 	_queue_list.reorder_requested.connect(_reorder_queue)
@@ -176,6 +192,7 @@ func _open_private_file(path: String) -> void:
 
 func _start_media(path: String, automatic: bool = false) -> void:
 	_path = path
+	_frame_stepping = false
 	_advanced_automatically = automatic
 	_handled_end = false
 	_pending_resume = 0.0
@@ -189,6 +206,8 @@ func _start_media(path: String, automatic: bool = false) -> void:
 	get_window().title = "iplay · 隐私模式" if _private else "iplay · " + path.get_file()
 	_picture.texture = null
 	_texture = null
+	_notice.hide()
+	_update_video_tools()
 	_status.text = "正在打开…"
 	_status.show()
 	_play_button.disabled = true
@@ -202,6 +221,8 @@ func _start_media(path: String, automatic: bool = false) -> void:
 func _stop_media() -> void:
 	_media.stop()
 	_path = ""
+	_frame_stepping = false
+	_notice.hide()
 	_state.clear()
 	_open_error = ""
 	_pending_resume = 0.0
@@ -325,6 +346,7 @@ func _update_queue_buttons() -> void:
 
 func _toggle_play() -> void:
 	if _state.get("loaded", false):
+		_frame_stepping = false
 		_media.toggle_pause()
 	elif _state.get("finished", false) and not _path.is_empty():
 		_start_media(_path)
@@ -356,12 +378,14 @@ func _process(delta: float) -> void:
 			if _texture == null:
 				_texture = ImageTexture.create_from_image(image)
 				_picture.texture = _texture
+				_update_video_tools()
 			else:
 				_texture.update(image)
 
 
 func _update_controls() -> void:
 	_state = _media.snapshot()
+	_update_video_tools()
 	var ready: bool = _state.get("loaded", false)
 	var ended: bool = _state.get("finished", false)
 	var error: String = _open_error if not _open_error.is_empty() else _state.get("error", "")
@@ -397,6 +421,8 @@ func _advance_after_playback(ended: bool, error: String) -> bool:
 	if _private or not _queue.current:
 		return false
 	if ended:
+		if _frame_stepping:
+			return false
 		if _queue.repeat == Playlist.RepeatMode.ONE:
 			_start_media(_path, true)
 			return true
@@ -404,6 +430,81 @@ func _advance_after_playback(ended: bool, error: String) -> bool:
 	_queue.mark_failed(_queue.current, error)
 	_refresh_queue()
 	return _advanced_automatically and _step_queue(1, true)
+
+
+func _update_video_tools() -> void:
+	var video: bool = _state.get("video", false)
+	_frame_forward.disabled = not video
+	_frame_back.disabled = not video or not _state.get("seekable", false)
+	_screenshot.disabled = _texture == null
+
+
+func _step_frame(forward: bool) -> void:
+	var button := _frame_forward if forward else _frame_back
+	if button.disabled:
+		return
+	var error: String = _media.step_frame(forward)
+	if error.is_empty():
+		_frame_stepping = true
+	else:
+		_show_notice("无法逐帧播放：" + error)
+
+
+func _take_screenshot(folder: String = "") -> String:
+	if _texture == null:
+		return ""
+	if folder.is_empty():
+		var pictures := OS.get_system_dir(OS.SYSTEM_DIR_PICTURES)
+		folder = (OS.get_user_data_dir() if pictures.is_empty() else pictures).path_join("iplay")
+	if DirAccess.make_dir_recursive_absolute(folder) != OK:
+		_show_notice("无法创建截图文件夹")
+		return ""
+	var timestamp := Time.get_datetime_string_from_system().replace(":", "-").replace("T", "_")
+	var filename := "iplay_%s_%d_%d.png" % [timestamp, OS.get_process_id(), Time.get_ticks_usec()]
+	var path := folder.path_join(filename)
+	var frame := _texture.get_image()
+	if frame == null or frame.save_png(path) != OK:
+		_show_notice("无法保存截图")
+		return ""
+	_show_notice("截图已保存到 " + folder)
+	return path
+
+
+func _show_notice(message: String) -> void:
+	_notice_version += 1
+	var version := _notice_version
+	_notice.text = message
+	_notice.show()
+	await get_tree().create_timer(3.5).timeout
+	if _notice_version == version:
+		_notice.hide()
+
+
+func _is_fullscreen() -> bool:
+	return get_window().mode in [Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]
+
+
+func _toggle_fullscreen() -> void:
+	var window := get_window()
+	if _is_fullscreen():
+		window.mode = _windowed_mode
+	else:
+		_windowed_mode = Window.MODE_MAXIMIZED if window.mode == Window.MODE_MAXIMIZED else Window.MODE_WINDOWED
+		window.mode = Window.MODE_FULLSCREEN
+	_update_fullscreen_controls()
+
+
+func _update_fullscreen_controls() -> void:
+	var fullscreen := _is_fullscreen()
+	_fullscreen.text = "退出全屏" if fullscreen else "全屏"
+	%QueueToggle.disabled = fullscreen or _media == null
+	_queue_panel.visible = %QueueToggle.button_pressed and not fullscreen
+
+
+func _video_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and event.double_click:
+		_toggle_fullscreen()
+		get_viewport().set_input_as_handled()
 
 
 func _input(event: InputEvent) -> void:
@@ -424,11 +525,25 @@ func _input(event: InputEvent) -> void:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if _media == null or not event is InputEventKey or not event.pressed or event.echo:
+	if not event is InputEventKey or not event.pressed or event.echo or _files.visible or _private_files.visible:
 		return
-	if event.keycode == KEY_O and event.ctrl_pressed:
-		get_viewport().set_input_as_handled()
+	if event.keycode == KEY_O and event.ctrl_pressed and _media != null:
 		_choose_file()
+	elif event.keycode == KEY_F11 or (event.keycode == KEY_ESCAPE and _is_fullscreen()):
+		_toggle_fullscreen()
+	elif not event.ctrl_pressed and not event.alt_pressed and not event.meta_pressed:
+		match event.keycode:
+			KEY_COMMA:
+				_step_frame(false)
+			KEY_PERIOD:
+				_step_frame(true)
+			KEY_S:
+				_take_screenshot()
+			_:
+				return
+	else:
+		return
+	get_viewport().set_input_as_handled()
 
 
 func _format_time(time: float) -> String:

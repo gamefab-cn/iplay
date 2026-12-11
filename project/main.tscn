@@ -48,6 +48,7 @@ size_flags_vertical = 3
 theme_override_constants/separation = 12
 
 [node name="Viewport" type="PanelContainer" parent="Margin/Layout/Content"]
+unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_styles/panel = SubResource("VideoBackground")
@@ -66,6 +67,18 @@ mouse_filter = 2
 text = "拖入媒体，或点击打开文件"
 horizontal_alignment = 1
 vertical_alignment = 1
+autowrap_mode = 2
+
+[node name="Notice" type="Label" parent="Margin/Layout/Content/Viewport"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_outline_color = Color(0.027, 0.032, 0.041, 1)
+theme_override_constants/outline_size = 8
+horizontal_alignment = 1
+vertical_alignment = 0
 autowrap_mode = 2
 
 [node name="QueuePanel" type="PanelContainer" parent="Margin/Layout/Content"]
@@ -125,11 +138,43 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "随机"
 
-[node name="PrivacyBar" type="HBoxContainer" parent="Margin/Layout"]
+[node name="VideoTools" type="HBoxContainer" parent="Margin/Layout"]
 layout_mode = 2
-alignment = 2
+theme_override_constants/separation = 8
 
-[node name="Private" type="CheckButton" parent="Margin/Layout/PrivacyBar"]
+[node name="FrameBack" type="Button" parent="Margin/Layout/VideoTools"]
+unique_name_in_owner = true
+layout_mode = 2
+disabled = true
+text = "前一帧"
+tooltip_text = "后退一帧（逗号键）"
+
+[node name="FrameForward" type="Button" parent="Margin/Layout/VideoTools"]
+unique_name_in_owner = true
+layout_mode = 2
+disabled = true
+text = "后一帧"
+tooltip_text = "前进一帧（句号键）"
+
+[node name="Screenshot" type="Button" parent="Margin/Layout/VideoTools"]
+unique_name_in_owner = true
+layout_mode = 2
+disabled = true
+text = "截图"
+tooltip_text = "保存当前视频画面（S）"
+
+[node name="Fullscreen" type="Button" parent="Margin/Layout/VideoTools"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "全屏"
+tooltip_text = "切换全屏（F11 或双击画面）"
+
+[node name="ToolsSpacer" type="Control" parent="Margin/Layout/VideoTools"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="Private" type="CheckButton" parent="Margin/Layout/VideoTools"]
 unique_name_in_owner = true
 layout_mode = 2
 text = "隐私模式"

@@ -36,6 +36,9 @@ func _ready() -> void:
 		_fail("Could not seek: " + str(media.snapshot()))
 		return
 
+	if not await _check_video_tools(app, media, image.get_size()):
+		return
+
 	var play_button: Button = app.get_node("%Play")
 	play_button.grab_focus()
 	_press_space()
@@ -57,6 +60,30 @@ func _ready() -> void:
 		return
 	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, playlist and privacy.")
 	get_tree().quit()
+
+
+func _check_video_tools(app: Control, media: Object, expected_size: Vector2i) -> bool:
+	var before: float = media.snapshot().position
+	app.get_node("%FrameForward").pressed.emit()
+	await get_tree().create_timer(0.35).timeout
+	var advanced: Dictionary = media.snapshot()
+	if not advanced.paused or advanced.position <= before or advanced.position - before > 0.15:
+		return _fail_check("Forward step did not advance one frame and pause: " + str(advanced))
+	app.get_node("%FrameBack").pressed.emit()
+	await get_tree().create_timer(0.45).timeout
+	var reversed: Dictionary = media.snapshot()
+	if not reversed.paused or reversed.position >= advanced.position or advanced.position - reversed.position > 0.15:
+		return _fail_check("Backward step did not rewind one frame and pause: " + str(reversed))
+
+	var source := OS.get_cmdline_user_args()[0]
+	var folder := source.get_base_dir().path_join("截图")
+	var screenshot: String = app.call("_take_screenshot", folder)
+	var saved := Image.load_from_file(screenshot) if not screenshot.is_empty() else null
+	if saved == null or saved.is_empty() or saved.get_size() != expected_size:
+		return _fail_check("Screenshot did not contain the current video frame.")
+	if saved.get_pixel(200, 150).is_equal_approx(saved.get_pixel(500, 300)):
+		return _fail_check("Screenshot does not contain the video test bars.")
+	return true
 
 
 func _check_queue(app: Control, media: Object) -> bool:
