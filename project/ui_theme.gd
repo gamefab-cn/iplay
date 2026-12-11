@@ -36,6 +36,13 @@ const DANGER_TEXT := Color("#FCA5A5")
 const DANGER_SOFT := Color(0.9725, 0.4431, 0.4431, 0.11)
 const FOLDER_AMBER := Color("#FBBF24")
 
+const WARN := Color("#FBBF24")
+const WARN_HOVER := Color("#FCD34D")
+const WARN_TEXT := Color("#FEF3C7")
+const WARN_SOFT := Color(0.9843, 0.7490, 0.1412, 0.14)
+const WARN_SOFT_HOVER := Color(0.9843, 0.7490, 0.1412, 0.22)
+const WARN_BORDER := Color(0.9843, 0.7490, 0.1412, 0.48)
+
 const SHORTCUTS := [
 	["Ctrl+O", "打开"],
 	["Space", "播放/暂停"],
@@ -149,6 +156,8 @@ static func create_icons() -> Dictionary:
 		"film": svg_icon(_svg_wrap(14, '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M8 5v14"/><path d="M16 5v14"/><path d="M3.5 9.5H8"/><path d="M3.5 14.5H8"/><path d="M16 9.5h4.5"/><path d="M16 14.5h4.5"/>', "1.7")),
 		"music": svg_icon(_svg_wrap(14, '<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>')),
 		"close": svg_icon(_svg_wrap(14, '<path d="M6 6l12 12"/><path d="M18 6L6 18"/>')),
+		"hwdec": svg_icon(_svg_wrap(14, '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4"/><path d="M15 2v4"/><path d="M9 18v4"/><path d="M15 18v4"/><path d="M2 9h4"/><path d="M2 15h4"/><path d="M18 9h4"/><path d="M18 15h4"/><path d="M13 8.5L10.5 12h3L11 15.5"/>', "1.7")),
+		"swdec": svg_icon(_svg_wrap(14, '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4"/><path d="M15 2v4"/><path d="M9 18v4"/><path d="M15 18v4"/><path d="M2 9h4"/><path d="M2 15h4"/><path d="M18 9h4"/><path d="M18 15h4"/><rect x="10" y="10" width="4" height="4" rx="0.6"/>', "1.7")),
 		"emblem_ice": svg_icon(
 			'<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 64 64" fill="none">'
 			+ '<rect x="2" y="2" width="60" height="60" rx="14" fill="#0B0F17" stroke="#253349" stroke-width="2.5"/>'
@@ -266,6 +275,11 @@ static func build_theme(icons: Dictionary) -> Theme:
 	theme.set_font_size("font_size", "NoticePill", 12)
 	theme.set_color("font_color", "NoticePill", TEXT_PRIMARY)
 
+	theme.set_type_variation(&"NoticePillWarning", &"Label")
+	theme.set_stylebox("normal", "NoticePillWarning", flat(Color(0.11, 0.09, 0.05, 0.94), 999, WARN_BORDER, 1, 14.0, 6.0, 14.0, 6.0, 10, 0.55))
+	theme.set_font_size("font_size", "NoticePillWarning", 12)
+	theme.set_color("font_color", "NoticePillWarning", WARN_TEXT)
+
 	theme.set_type_variation(&"PrivacyBadge", &"Label")
 	theme.set_stylebox("normal", "PrivacyBadge", flat(Color(0.078, 0.067, 0.133, 0.90), 999, PRIVACY_BORDER, 1, 10.0, 4.0, 10.0, 4.0))
 	theme.set_font_size("font_size", "PrivacyBadge", 12)
@@ -360,6 +374,17 @@ static func build_theme(icons: Dictionary) -> Theme:
 	theme.set_color("font_hover_pressed_color", "TogglePillButton", ACCENT_HOVER)
 	theme.set_color("icon_pressed_color", "TogglePillButton", ACCENT)
 	theme.set_color("icon_hover_pressed_color", "TogglePillButton", ACCENT_HOVER)
+
+	theme.set_type_variation(&"WarningPillButton", &"Button")
+	theme.set_stylebox("normal", "WarningPillButton", flat(WARN_SOFT, 8, WARN_BORDER, 1, 11.0, 5.0, 11.0, 5.0))
+	theme.set_stylebox("pressed", "WarningPillButton", flat(WARN_SOFT, 8, WARN_BORDER, 1, 11.0, 5.0, 11.0, 5.0))
+	theme.set_stylebox("hover", "WarningPillButton", flat(WARN_SOFT_HOVER, 8, WARN, 1, 11.0, 5.0, 11.0, 5.0))
+	theme.set_stylebox("hover_pressed", "WarningPillButton", flat(WARN_SOFT_HOVER, 8, WARN, 1, 11.0, 5.0, 11.0, 5.0))
+	theme.set_stylebox("focus", "WarningPillButton", flat(Color(0, 0, 0, 0), 8, WARN_BORDER, 1))
+	for k in ["font_color", "font_pressed_color", "font_focus_color", "icon_normal_color", "icon_pressed_color", "icon_focus_color"]:
+		theme.set_color(k, "WarningPillButton", WARN)
+	for k in ["font_hover_color", "font_hover_pressed_color", "icon_hover_color", "icon_hover_pressed_color"]:
+		theme.set_color(k, "WarningPillButton", WARN_HOVER)
 
 	theme.set_type_variation(&"OpenButton", &"Button")
 	theme.set_stylebox("normal", "OpenButton", flat(BG_ELEVATED, 8, BORDER_STRONG, 1, 13.0, 6.0, 13.0, 6.0))

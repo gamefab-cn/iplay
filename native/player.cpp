@@ -30,12 +30,15 @@ class IplayMedia : public RefCounted {
     bool loading = false;
     bool loaded = false;
     bool finished = false;
+    bool hwdec_enabled = true;
+    uint64_t decode_generation = 0;
     String error;
 
     // Resolve the client API as a single unit so a missing runtime becomes a UI error.
 #define IPLAY_MPV_API(X) \
     X(mpv_client_api_version) X(mpv_create) X(mpv_initialize) \
-    X(mpv_set_option_string) X(mpv_command) X(mpv_command_ret) X(mpv_free_node_contents) X(mpv_get_property) \
+    X(mpv_set_option_string) X(mpv_set_property_string) X(mpv_command) X(mpv_command_ret) \
+    X(mpv_free) X(mpv_free_node_contents) X(mpv_get_property) X(mpv_get_property_string) \
     X(mpv_wait_event) X(mpv_terminate_destroy) X(mpv_error_string) \
     X(mpv_render_context_create) X(mpv_render_context_update) \
     X(mpv_render_context_render) X(mpv_render_context_free)
@@ -85,6 +88,16 @@ class IplayMedia : public RefCounted {
         return mpv_get_property_fn(player, name, MPV_FORMAT_FLAG, &value) >= 0 && value != 0;
     }
 
+    String text(const char *name) const {
+        char *value = mpv_get_property_string_fn(player, name);
+        if (!value) {
+            return {};
+        }
+        const String result = String::utf8(value);
+        mpv_free_fn(value);
+        return result;
+    }
+
 protected:
     static void _bind_methods() {
         ClassDB::bind_method(D_METHOD("start", "app_directory", "silent"), &IplayMedia::start);
@@ -93,6 +106,7 @@ protected:
         ClassDB::bind_method(D_METHOD("toggle_pause"), &IplayMedia::toggle_pause);
         ClassDB::bind_method(D_METHOD("seek", "seconds"), &IplayMedia::seek);
         ClassDB::bind_method(D_METHOD("step_frame", "forward"), &IplayMedia::step_frame);
+        ClassDB::bind_method(D_METHOD("set_hardware_decoding", "enabled"), &IplayMedia::set_hardware_decoding);
         ClassDB::bind_method(D_METHOD("snapshot"), &IplayMedia::snapshot);
         ClassDB::bind_method(D_METHOD("next_frame"), &IplayMedia::next_frame);
     }
@@ -158,6 +172,8 @@ public:
             close();
             return reason;
         }
+        hwdec_enabled = !silent;
+        decode_generation = 0;
         pixels.resize(stride * height + 63);
         rgba.resize(static_cast<int64_t>(stride * height));
         return {};
@@ -196,6 +212,7 @@ public:
         loaded = false;
         finished = false;
         error = String();
+        decode_generation += 1;
         return {};
     }
 
@@ -210,6 +227,7 @@ public:
         loaded = false;
         finished = false;
         error = String();
+        decode_generation += 1;
     }
 
     void toggle_pause() {
@@ -238,6 +256,19 @@ public:
         const char *previous[] = {"frame-back-step", nullptr};
         const int code = mpv_command_fn(player, forward ? next : previous);
         return code < 0 ? describe(code) : String();
+    }
+
+    String set_hardware_decoding(bool enabled) {
+        if (!player) {
+            return "播放内核未就绪。";
+        }
+        const int code = mpv_set_property_string_fn(player, "hwdec", enabled ? "auto-copy" : "no");
+        if (code < 0) {
+            return describe(code);
+        }
+        hwdec_enabled = enabled;
+        decode_generation += 1;
+        return {};
     }
 
     Dictionary snapshot() {
@@ -281,7 +312,16 @@ public:
         state["seekable"] = loaded && flag("seekable");
         state["position"] = loaded ? number("time-pos") : 0.0;
         state["duration"] = loaded ? number("duration") : 0.0;
-        state["video"] = loaded && number("width") > 0.0;
+        const bool has_video = loaded && number("width") > 0.0;
+        const bool albumart = has_video && flag("current-tracks/video/albumart");
+        const String hwdec_current = (has_video && !albumart) ? text("hwdec-current") : String();
+        const bool hwdec_active = !hwdec_current.is_empty() && hwdec_current != "no";
+        const bool hwdec_fallback = hwdec_enabled && has_video && !albumart && hwdec_current == "no";
+        state["video"] = has_video;
+        state["hwdec_requested"] = hwdec_enabled;
+        state["hwdec_active"] = hwdec_active ? hwdec_current : String();
+        state["hwdec_fallback"] = hwdec_fallback;
+        state["hwdec_generation"] = static_cast<int64_t>(decode_generation);
         return state;
     }
 

@@ -3,6 +3,7 @@ extends Control
 const Playlist = preload("res://playlist.gd")
 const UiTheme = preload("res://ui_theme.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
+const SOFTWARE_DECODE_FLAG := "user://software-decode"
 const AUDIO_EXTENSIONS := ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"]
 
 @onready var _margin: MarginContainer = %Margin
@@ -34,6 +35,7 @@ const AUDIO_EXTENSIONS := ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"]
 @onready var _frame_forward: Button = %FrameForward
 @onready var _screenshot: Button = %Screenshot
 @onready var _fullscreen: Button = %Fullscreen
+@onready var _decode_mode: Button = %DecodeMode
 @onready var _notice: Label = %Notice
 
 var _icons: Dictionary = {}
@@ -44,6 +46,11 @@ var _adding := false
 var _picker_items: ItemList
 var _picker_order := PackedStringArray()
 var _private := false
+var _hwdec_enabled := true
+var _hwdec_fallback := false
+var _hwdec_active := ""
+var _warned_hwdec_generation := -1
+var _hwdec_switched_by_user := false
 var _open_error := ""
 var _advanced_automatically := false
 var _handled_end := false
@@ -81,11 +88,21 @@ func _ready() -> void:
 	var runtime_dir := OS.get_executable_path().get_base_dir()
 	if OS.has_feature("editor"):
 		runtime_dir = ProjectSettings.globalize_path("res://bin")
-	var error: String = media.start(runtime_dir, DisplayServer.get_name() == "headless")
+	var headless := DisplayServer.get_name() == "headless"
+	var error: String = media.start(runtime_dir, headless)
 	if not error.is_empty():
 		_show_startup_error(error)
 		return
 	_media = media
+	if headless:
+		_hwdec_enabled = false
+	elif FileAccess.file_exists(SOFTWARE_DECODE_FLAG):
+		_hwdec_enabled = false
+		_media.set_hardware_decoding(false)
+	else:
+		_hwdec_enabled = true
+	_decode_mode.set_pressed_no_signal(_hwdec_enabled)
+	_decode_mode.toggled.connect(_set_hardware_decoding)
 	_update_fullscreen_controls()
 	_home = OS.get_environment("USERPROFILE")
 	if _home.is_empty() or not DirAccess.dir_exists_absolute(_home):
@@ -143,6 +160,7 @@ func _apply_icons() -> void:
 	_frame_forward.icon = _icons["frame_forward"]
 	_screenshot.icon = _icons["camera"]
 	_fullscreen.icon = _icons["fullscreen"]
+	_decode_mode.icon = _icons["hwdec"]
 	%Private.icon = _icons["shield"]
 	%QueueToggle.icon = _icons["playlist"]
 	_open_button.icon = _icons["folder"]
@@ -165,6 +183,7 @@ func _show_startup_error(message: String) -> void:
 	push_error(message)
 	_set_stage_status(message, true)
 	_open_button.disabled = true
+	_decode_mode.disabled = true
 	%Private.disabled = true
 	%QueueToggle.disabled = true
 	_add.disabled = true
@@ -246,6 +265,10 @@ func _start_media(path: String, automatic: bool = false) -> void:
 		_regular_resume_position = 0.0
 	_state = {"loading": true}
 	_dragging = false
+	_hwdec_fallback = false
+	_hwdec_active = ""
+	_hwdec_switched_by_user = false
+	_update_decode_button()
 	get_window().title = "iplay · 隐私模式" if _private else "iplay · " + path.get_file()
 	_picture.texture = null
 	_texture = null
@@ -268,6 +291,11 @@ func _stop_media() -> void:
 	_state.clear()
 	_open_error = ""
 	_pending_resume = 0.0
+	_hwdec_fallback = false
+	_hwdec_active = ""
+	_hwdec_switched_by_user = false
+	_warned_hwdec_generation = -1
+	_update_decode_button()
 	_picture.texture = null
 	_texture = null
 	_dragging = false
@@ -298,14 +326,68 @@ func _set_private(enabled: bool, persist: bool = true) -> void:
 
 
 func _save_private_mode(enabled: bool) -> bool:
+	return _save_flag(PRIVATE_MODE_FLAG, enabled)
+
+
+func _save_flag(flag_path: String, enabled: bool) -> bool:
 	# The marker contains no media metadata. Its presence represents an enabled setting.
 	if enabled:
-		var flag := FileAccess.open(PRIVATE_MODE_FLAG, FileAccess.WRITE)
+		var flag := FileAccess.open(flag_path, FileAccess.WRITE)
 		if flag == null:
 			return false
 		flag.close()
 		return true
-	return not FileAccess.file_exists(PRIVATE_MODE_FLAG) or DirAccess.remove_absolute(PRIVATE_MODE_FLAG) == OK
+	return not FileAccess.file_exists(flag_path) or DirAccess.remove_absolute(flag_path) == OK
+
+
+func _set_hardware_decoding(enabled: bool, persist: bool = true) -> void:
+	if _media == null:
+		return
+	var error: String = _media.set_hardware_decoding(enabled)
+	if not error.is_empty():
+		_decode_mode.set_pressed_no_signal(_hwdec_enabled)
+		_show_notice("无法切换解码模式：" + error, true)
+		return
+	_hwdec_enabled = enabled
+	_hwdec_fallback = false
+	_hwdec_active = ""
+	_warned_hwdec_generation = -1
+	_hwdec_switched_by_user = true
+	if persist and DisplayServer.get_name() != "headless" and not _save_flag(SOFTWARE_DECODE_FLAG, not enabled):
+		_show_notice("无法保存解码模式设置，本次切换仅在当前会话生效", true)
+		_update_decode_button()
+		return
+	_update_decode_button()
+	if not enabled:
+		_show_notice("已切换为软件解码")
+	elif bool(_state.get("video", false)):
+		_show_notice("已切换为硬件解码，不兼容时将自动回退软解")
+	else:
+		_show_notice("已切换为硬件解码")
+
+
+func _update_decode_button() -> void:
+	var win_w: int = get_window().size.x
+	var compact: bool = win_w > 0 and win_w < 820
+	_decode_mode.custom_minimum_size = Vector2(32 if compact else 0, 32)
+	if _hwdec_fallback and _hwdec_enabled:
+		_decode_mode.theme_type_variation = &"WarningPillButton"
+		if _icons.has("warn"):
+			_decode_mode.icon = _icons["warn"]
+		_decode_mode.text = "" if compact else "回退软解"
+		_decode_mode.tooltip_text = "当前视频或设备不兼容硬件解码，已自动回退软解（点击切换为纯软解）"
+	elif _hwdec_enabled:
+		_decode_mode.theme_type_variation = &"TogglePillButton"
+		if _icons.has("hwdec"):
+			_decode_mode.icon = _icons["hwdec"]
+		_decode_mode.text = "" if compact else "硬解"
+		_decode_mode.tooltip_text = ("当前使用硬件解码（%s），点击切换为软解" % _hwdec_active) if not _hwdec_active.is_empty() else "已启用硬件解码（不兼容时自动回退软解），点击切换为软解"
+	else:
+		_decode_mode.theme_type_variation = &"TogglePillButton"
+		if _icons.has("swdec"):
+			_decode_mode.icon = _icons["swdec"]
+		_decode_mode.text = "" if compact else "软解"
+		_decode_mode.tooltip_text = "当前使用软件解码，点击切换为硬解"
 
 
 func _play_selected(id: int, automatic: bool = false) -> void:
@@ -476,6 +558,20 @@ func _update_controls() -> void:
 		_set_stage_status("正在播放音频", not has_video, "" if _private else _path.get_file())
 	elif ended:
 		_set_stage_status("播放结束", _texture == null)
+	var hwdec_active: String = str(_state.get("hwdec_active", ""))
+	var hwdec_fallback: bool = bool(_state.get("hwdec_fallback", false))
+	var hwdec_generation: int = int(_state.get("hwdec_generation", 0))
+	if hwdec_active != _hwdec_active or hwdec_fallback != _hwdec_fallback:
+		_hwdec_active = hwdec_active
+		_hwdec_fallback = hwdec_fallback
+		_update_decode_button()
+	if hwdec_fallback and _warned_hwdec_generation != hwdec_generation:
+		_warned_hwdec_generation = hwdec_generation
+		_hwdec_switched_by_user = false
+		_show_notice("当前视频或设备不兼容硬解，已自动回退软解", true)
+	elif _hwdec_switched_by_user and _hwdec_enabled and not hwdec_active.is_empty():
+		_hwdec_switched_by_user = false
+		_show_notice("已启用硬件解码（%s）" % hwdec_active)
 
 
 func _advance_after_playback(ended: bool, error: String) -> bool:
@@ -531,12 +627,13 @@ func _take_screenshot(folder: String = "") -> String:
 	return path
 
 
-func _show_notice(message: String) -> void:
+func _show_notice(message: String, warning: bool = false) -> void:
 	_notice_version += 1
 	var version := _notice_version
+	_notice.theme_type_variation = &"NoticePillWarning" if warning else &"NoticePill"
 	_notice.text = message
 	_notice.show()
-	await get_tree().create_timer(3.5).timeout
+	await get_tree().create_timer(4.5 if warning else 3.5).timeout
 	if _notice_version == version:
 		_notice.hide()
 
@@ -558,7 +655,7 @@ func _toggle_fullscreen() -> void:
 func _update_fullscreen_controls() -> void:
 	var fullscreen := _is_fullscreen()
 	var win_w := get_window().size.x
-	var compact := win_w > 0 and win_w < 740
+	var compact := win_w > 0 and win_w < 820
 	if _icons.has("fullscreen"):
 		_fullscreen.icon = _icons["fullscreen_exit"] if fullscreen else _icons["fullscreen"]
 	_margin.add_theme_constant_override("margin_left", 8 if fullscreen else 14)
@@ -578,6 +675,7 @@ func _update_fullscreen_controls() -> void:
 	_open_button.text = "" if compact else "打开文件"
 	%QueueToggle.disabled = fullscreen or _media == null
 	_queue_panel.visible = %QueueToggle.button_pressed and not fullscreen
+	_update_decode_button()
 
 
 func _video_input(event: InputEvent) -> void:

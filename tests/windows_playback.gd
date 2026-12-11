@@ -56,10 +56,48 @@ func _ready() -> void:
 		_fail("Could not replay the media.")
 		return
 
+	if not await _check_decode_mode(app, media):
+		return
+
 	if not await _check_queue(app, media):
 		return
-	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, playlist and privacy.")
+	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hwdec, playlist and privacy.")
 	get_tree().quit()
+
+
+func _check_decode_mode(app: Control, media: Object) -> bool:
+	var decode_button: Button = app.get_node("%DecodeMode")
+	var notice: Label = app.get_node("%Notice")
+	var initial: Dictionary = media.snapshot()
+	if decode_button.button_pressed or bool(initial.get("hwdec_requested", true)):
+		return _fail_check("Headless playback should start in software decoding: " + str(initial))
+
+	decode_button.button_pressed = true
+	var settled: Dictionary = {}
+	for attempt in range(35):
+		await get_tree().create_timer(0.1).timeout
+		settled = media.snapshot()
+		if bool(settled.get("hwdec_fallback", false)) or not str(settled.get("hwdec_active", "")).is_empty():
+			break
+
+	if not bool(settled.get("hwdec_requested", false)):
+		return _fail_check("Enabling decode toggle did not request hardware decoding: " + str(settled))
+	if bool(settled.get("hwdec_fallback", false)):
+		if not notice.visible or not ("不兼容硬解" in notice.text):
+			return _fail_check("Hardware decoding fallback did not display user warning notice: " + notice.text)
+		if decode_button.theme_type_variation != &"WarningPillButton":
+			return _fail_check("Decode button did not enter warning style on fallback.")
+	elif str(settled.get("hwdec_active", "")).is_empty():
+		return _fail_check("Hardware decoding neither activated nor reported fallback: " + str(settled))
+
+	decode_button.button_pressed = false
+	await get_tree().create_timer(0.25).timeout
+	var sw: Dictionary = media.snapshot()
+	if bool(sw.get("hwdec_requested", true)) or bool(sw.get("hwdec_fallback", true)):
+		return _fail_check("Disabling decode toggle did not restore software decoding: " + str(sw))
+	if decode_button.theme_type_variation != &"TogglePillButton" or not bool(sw.get("loaded", false)):
+		return _fail_check("Switching back to software decoding broke playback state: " + str(sw))
+	return true
 
 
 func _check_video_tools(app: Control, media: Object, expected_size: Vector2i) -> bool:
