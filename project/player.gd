@@ -372,7 +372,7 @@ func _refresh_queue() -> void:
 		var path: String = _queue.paths[id]
 		var is_active := id == _queue.current and not _private and not _path.is_empty()
 		var has_error := _queue.errors.has(id)
-		var is_audio := path.get_extension().to_lower() in AUDIO_EXTENSIONS
+		var is_audio: bool = path.get_extension().to_lower() in AUDIO_EXTENSIONS
 		var item_icon: Texture2D = _icons["warn"] if has_error else (_icons["play"] if is_active else (_icons["music"] if is_audio else _icons["film"]))
 		var index: int = _queue_list.add_item(path.get_file(), item_icon)
 		_queue_list.set_item_metadata(index, id)
@@ -459,7 +459,7 @@ func _update_controls() -> void:
 			return
 	var can_start_queue := not _private and _path.is_empty() and not _queue.entries.is_empty()
 	_play_button.disabled = not (ready or ended or can_start_queue)
-	var playing := ready and not _state.get("paused", true)
+	var playing: bool = ready and not bool(_state.get("paused", true))
 	_play_button.text = "暂停" if playing else "播放"
 	_play_button.icon = _icons["pause"] if playing else _icons["play"]
 	_open_button.theme_type_variation = &"OpenButton" if (ready or not _path.is_empty()) else (&"OpenButtonPrivate" if _private else &"OpenButtonIdle")

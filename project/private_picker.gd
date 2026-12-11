@@ -80,7 +80,7 @@ func _browse(path: String) -> void:
 		_items.set_item_icon_modulate(idx, UiTheme.FOLDER_AMBER)
 		_items.set_item_metadata(idx, _directory.path_join(folder))
 	for file in directory.get_files():
-		var is_audio := file.get_extension().to_lower() in AUDIO_EXTENSIONS
+		var is_audio: bool = file.get_extension().to_lower() in AUDIO_EXTENSIONS
 		var idx: int = _items.add_item(file, _icons["music"] if is_audio else _icons["film"])
 		_items.set_item_icon_modulate(idx, UiTheme.TEXT_SECONDARY)
 		_items.set_item_metadata(idx, _directory.path_join(file))
