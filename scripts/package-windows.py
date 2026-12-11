@@ -12,6 +12,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build"
 IGODOT = BUILD / "igodot"
+AI_RUNTIME = BUILD / "ai-runtime"
 PROJECT = ROOT / "project"
 RUNTIME = BUILD / "windows-runtime"
 ARTIFACT = ROOT / "dist" / "iplay-windows-x64.zip"
@@ -20,9 +21,18 @@ ENGINE_SOURCE = "https://raw.githubusercontent.com/gamefab-cn/igodot/a76729fa37c
 EDITOR = "iGodot_DesktopApp_desktop-v0.1.0-rc4_win64.exe"
 TEMPLATE = "windows_desktop_app_release_x86_64.exe"
 
+WHISPER_RELEASE = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907"
+WHISPER_ZIP = "whisper-bin-x64.zip"
+WHISPER_SHA256 = "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b"
 
-def download(name, digest, address=RELEASE):
-    path = IGODOT / name
+LLAMA_RELEASE = "https://github.com/ggml-org/llama.cpp/releases/download/b13171"
+LLAMA_ZIP = "llama-b13171-bin-win-cpu-x64.zip"
+LLAMA_SHA256 = "5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef"
+
+
+def download(name, digest, address=RELEASE, folder=IGODOT):
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
     if not path.is_file():
         temporary = path.with_suffix(".partial")
         urlretrieve(f"{address}/{name}", temporary)
@@ -41,6 +51,55 @@ def verify_amd64(path):
         binary.seek(struct.unpack_from("<I", dos, 60)[0])
         if binary.read(6) != b"PE\x00\x00\x64\x86":
             raise RuntimeError(f"Expected a Windows x64 binary: {path}")
+
+
+def extract_ai_engines(whisper_archive, llama_archive, package, licenses):
+    whisper_dir = package / "ai" / "whisper"
+    llama_dir = package / "ai" / "llama"
+    whisper_dir.mkdir(parents=True, exist_ok=True)
+    llama_dir.mkdir(parents=True, exist_ok=True)
+
+    whisper_keep = {"whisper-server.exe", "whisper.dll", "ggml.dll", "ggml-base.dll"}
+    with ZipFile(whisper_archive) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            name = Path(info.filename).name
+            low = name.lower()
+            if low in whisper_keep or (low.startswith("ggml-cpu-") and low.endswith(".dll")):
+                (whisper_dir / name).write_bytes(zf.read(info))
+
+    llama_keep = {
+        "llama-server.exe", "llama-server-impl.dll", "llama-common.dll",
+        "llama.dll", "mtmd.dll", "libomp.dll", "ggml.dll", "ggml-base.dll",
+    }
+    with ZipFile(llama_archive) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            name = Path(info.filename).name
+            low = name.lower()
+            if low in llama_keep or (low.startswith("ggml-cpu-") and low.endswith(".dll")):
+                (llama_dir / name).write_bytes(zf.read(info))
+            elif name == "LICENSE-LLVM-OpenMP":
+                (licenses / "llama.cpp-LICENSE-LLVM-OpenMP.txt").write_bytes(zf.read(info))
+
+    for engine_dir, exe_name in ((whisper_dir, "whisper-server.exe"), (llama_dir, "llama-server.exe")):
+        exe_path = engine_dir / exe_name
+        if not exe_path.is_file():
+            raise RuntimeError(f"Missing bundled offline AI engine: {exe_path}")
+        for binary in engine_dir.iterdir():
+            if binary.suffix.lower() in {".exe", ".dll"}:
+                verify_amd64(binary)
+        # Verify the binary loads cleanly with all required DLLs on Windows.
+        subprocess.run(
+            [exe_path, "--help"],
+            cwd=engine_dir,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=30,
+        )
 
 
 def run(command, timeout=120):
@@ -106,6 +165,8 @@ def smoke_test(editor, template, package, work):
     test_package.mkdir()
     for library in RUNTIME.glob("*.dll"):
         shutil.copy2(library, test_package)
+    shutil.copy2(package / "ffmpeg.exe", test_package / "ffmpeg.exe")
+    shutil.copytree(package / "ai", test_package / "ai")
     export(editor, project, test_package / "iplay.exe")
     output = run_player(test_package / "iplay.exe", media, work / "playback.log", [])
     if "Windows x64 playback passed" not in output:
@@ -126,6 +187,8 @@ def main():
     engine_copyright = download(
         "COPYRIGHT.txt", "6acd88cfabbcdca0e435cb90b2f90145e06bdd84231b63a420a9ee3585f1a07a", ENGINE_SOURCE
     )
+    whisper_archive = download(WHISPER_ZIP, WHISPER_SHA256, WHISPER_RELEASE, AI_RUNTIME)
+    llama_archive = download(LLAMA_ZIP, LLAMA_SHA256, LLAMA_RELEASE, AI_RUNTIME)
     verify_amd64(editor)
     verify_amd64(template)
 
@@ -138,6 +201,9 @@ def main():
         shutil.copy2(engine_copyright, licenses / "iGodot-COPYRIGHT.txt")
         shutil.copy2(BUILD / "godot-cpp" / "LICENSE.md", licenses / "godot-cpp-LICENSE.md")
         shutil.copy2(ROOT / "third_party" / "mpv-prescalers-LGPL-3.0.txt", licenses / "mpv-prescalers-LGPL-3.0.txt")
+        shutil.copy2(ROOT / "third_party" / "whisper.cpp-LICENSE.txt", licenses / "whisper.cpp-LICENSE.txt")
+        shutil.copy2(ROOT / "third_party" / "llama.cpp-LICENSE.txt", licenses / "llama.cpp-LICENSE.txt")
+        extract_ai_engines(whisper_archive, llama_archive, package, licenses)
         export(editor, PROJECT, package / "iplay.exe")
         for binary in package.iterdir():
             if binary.suffix.lower() in {".exe", ".dll"}:
@@ -146,7 +212,7 @@ def main():
         (package / "启动说明.txt").write_text(
             "iplay · Windows 10 / 11 x64\n\n完整解压后双击 iplay.exe。"
             "点击“打开文件”，或将本地媒体文件拖入窗口。\n"
-            "Ctrl+O 打开文件，空格播放或暂停。\n",
+            "Ctrl+O 打开文件，空格播放或暂停，E 切换画质增强，T 开启实时离线翻译字幕。\n",
             encoding="utf-8-sig",
         )
 

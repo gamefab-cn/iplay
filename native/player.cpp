@@ -5,6 +5,7 @@
 #include <godot_cpp/godot.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/vector2i.hpp>
 #include <mpv/client.h>
 #include <mpv/render.h>
@@ -15,6 +16,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifndef NOMINMAX
@@ -25,6 +29,60 @@
 using namespace godot;
 
 namespace {
+
+std::wstring utf8_to_wide(const String &text) {
+    const CharString utf8 = text.utf8();
+    const char *raw = utf8.get_data();
+    const int len = utf8.length();
+    if (!raw || len <= 0) {
+        return {};
+    }
+    const int wide_len = MultiByteToWideChar(CP_UTF8, 0, raw, len, nullptr, 0);
+    if (wide_len <= 0) {
+        return {};
+    }
+    std::wstring out(static_cast<size_t>(wide_len), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, raw, len, out.data(), wide_len);
+    return out;
+}
+
+std::wstring quote_win32_arg(const std::wstring &arg) {
+    if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
+        return arg;
+    }
+    std::wstring out;
+    out.push_back(L'"');
+    size_t backslashes = 0;
+    for (wchar_t ch : arg) {
+        if (ch == L'\\') {
+            ++backslashes;
+        } else if (ch == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+            backslashes = 0;
+        } else {
+            if (backslashes > 0) {
+                out.append(backslashes, L'\\');
+                backslashes = 0;
+            }
+            out.push_back(ch);
+        }
+    }
+    if (backslashes > 0) {
+        out.append(backslashes * 2, L'\\');
+    }
+    out.push_back(L'"');
+    return out;
+}
+
+std::wstring build_win32_cmdline(const std::wstring &exe, const PackedStringArray &args) {
+    std::wstring cmd = quote_win32_arg(exe);
+    for (int64_t i = 0; i < args.size(); ++i) {
+        cmd.push_back(L' ');
+        cmd.append(quote_win32_arg(utf8_to_wide(args[i])));
+    }
+    return cmd;
+}
 
 using GLenum = unsigned int;
 using GLuint = unsigned int;
@@ -306,6 +364,90 @@ class IplayMedia : public RefCounted {
     std::vector<uint8_t> pixels;
     PackedByteArray rgba;
 
+    std::mutex proc_mutex;
+    HANDLE child_job = nullptr;
+    std::unordered_map<int64_t, HANDLE> child_procs;
+
+    void ensure_child_job_locked() {
+        if (child_job) {
+            return;
+        }
+        HANDLE job = CreateJobObjectW(nullptr, nullptr);
+        if (!job) {
+            return;
+        }
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info))) {
+            child_job = job;
+        } else {
+            CloseHandle(job);
+        }
+    }
+
+    void terminate_all_children() {
+        std::lock_guard<std::mutex> lock(proc_mutex);
+        for (auto &entry : child_procs) {
+            if (entry.second) {
+                TerminateProcess(entry.second, 0);
+                CloseHandle(entry.second);
+            }
+        }
+        child_procs.clear();
+        if (child_job) {
+            CloseHandle(child_job);
+            child_job = nullptr;
+        }
+    }
+
+    static bool create_hidden_process(const String &executable, const PackedStringArray &args,
+            const String &working_dir, PROCESS_INFORMATION &pi) {
+        const std::wstring exe_w = utf8_to_wide(executable);
+        if (exe_w.empty()) {
+            return false;
+        }
+        std::wstring cmd_w = build_win32_cmdline(exe_w, args);
+        const std::wstring cwd_w = utf8_to_wide(working_dir);
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        HANDLE nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        HANDLE nul_out = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        BOOL inherit = FALSE;
+        if (nul_in != INVALID_HANDLE_VALUE && nul_out != INVALID_HANDLE_VALUE) {
+            si.dwFlags |= STARTF_USESTDHANDLES;
+            si.hStdInput = nul_in;
+            si.hStdOutput = nul_out;
+            si.hStdError = nul_out;
+            inherit = TRUE;
+        }
+        pi = {};
+        const BOOL ok = CreateProcessW(
+                exe_w.c_str(),
+                cmd_w.data(),
+                nullptr,
+                nullptr,
+                inherit,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                nullptr,
+                cwd_w.empty() ? nullptr : cwd_w.c_str(),
+                &si,
+                &pi);
+        if (nul_in != INVALID_HANDLE_VALUE) {
+            CloseHandle(nul_in);
+        }
+        if (nul_out != INVALID_HANDLE_VALUE) {
+            CloseHandle(nul_out);
+        }
+        return ok != FALSE;
+    }
+
     static void *mpv_get_proc_address(void *ctx, const char *name) {
         const auto *self = static_cast<const IplayMedia *>(ctx);
         return self ? self->gl.lookup(name) : nullptr;
@@ -318,6 +460,7 @@ class IplayMedia : public RefCounted {
     }
 
     void close() {
+        terminate_all_children();
         if (renderer) {
             if (use_opengl) {
                 if (gl.has_current_context()) {
@@ -534,12 +677,97 @@ protected:
         ClassDB::bind_method(D_METHOD("render_gl_frame", "gl_texture_id", "width", "height"), &IplayMedia::render_gl_frame);
         ClassDB::bind_method(D_METHOD("snapshot"), &IplayMedia::snapshot);
         ClassDB::bind_method(D_METHOD("next_frame"), &IplayMedia::next_frame);
+        ClassDB::bind_method(D_METHOD("spawn_hidden", "executable", "args", "working_dir"), &IplayMedia::spawn_hidden);
+        ClassDB::bind_method(D_METHOD("is_process_alive", "pid"), &IplayMedia::is_process_alive);
+        ClassDB::bind_method(D_METHOD("terminate_process", "pid"), &IplayMedia::terminate_process);
+        ClassDB::bind_method(D_METHOD("run_hidden_sync", "executable", "args", "working_dir", "timeout_ms"), &IplayMedia::run_hidden_sync);
     }
 
 public:
     ~IplayMedia() override { close(); }
 
     void shutdown() { close(); }
+
+    int64_t spawn_hidden(const String &executable, const PackedStringArray &args, const String &working_dir) {
+        PROCESS_INFORMATION pi{};
+        if (!create_hidden_process(executable, args, working_dir, pi)) {
+            return 0;
+        }
+        CloseHandle(pi.hThread);
+        const int64_t pid = static_cast<int64_t>(pi.dwProcessId);
+        {
+            std::lock_guard<std::mutex> lock(proc_mutex);
+            ensure_child_job_locked();
+            if (child_job) {
+                AssignProcessToJobObject(child_job, pi.hProcess);
+            }
+            auto it = child_procs.find(pid);
+            if (it != child_procs.end() && it->second) {
+                CloseHandle(it->second);
+            }
+            child_procs[pid] = pi.hProcess;
+        }
+        return pid;
+    }
+
+    bool is_process_alive(int64_t pid) {
+        if (pid <= 0) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(proc_mutex);
+        auto it = child_procs.find(pid);
+        if (it == child_procs.end() || !it->second) {
+            return false;
+        }
+        const DWORD wait_res = WaitForSingleObject(it->second, 0);
+        if (wait_res == WAIT_TIMEOUT) {
+            return true;
+        }
+        CloseHandle(it->second);
+        child_procs.erase(it);
+        return false;
+    }
+
+    void terminate_process(int64_t pid) {
+        if (pid <= 0) {
+            return;
+        }
+        HANDLE handle = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(proc_mutex);
+            auto it = child_procs.find(pid);
+            if (it != child_procs.end()) {
+                handle = it->second;
+                child_procs.erase(it);
+            }
+        }
+        if (handle) {
+            TerminateProcess(handle, 0);
+            WaitForSingleObject(handle, 1000);
+            CloseHandle(handle);
+        }
+    }
+
+    int run_hidden_sync(const String &executable, const PackedStringArray &args,
+            const String &working_dir, int timeout_ms) {
+        PROCESS_INFORMATION pi{};
+        if (!create_hidden_process(executable, args, working_dir, pi)) {
+            return -1;
+        }
+        CloseHandle(pi.hThread);
+        const DWORD wait_ms = timeout_ms > 0 ? static_cast<DWORD>(timeout_ms) : 15000U;
+        const DWORD wait_res = WaitForSingleObject(pi.hProcess, wait_ms);
+        if (wait_res == WAIT_TIMEOUT) {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 1000);
+            CloseHandle(pi.hProcess);
+            return -2;
+        }
+        DWORD exit_code = 1;
+        GetExitCodeProcess(pi.hProcess, &exit_code);
+        CloseHandle(pi.hProcess);
+        return static_cast<int>(exit_code);
+    }
 
     bool is_opengl() const { return use_opengl; }
 

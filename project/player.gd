@@ -4,12 +4,16 @@ const Playlist = preload("res://playlist.gd")
 const UiTheme = preload("res://ui_theme.gd")
 const DisplayScale = preload("res://display_scale.gd")
 const VideoShaders = preload("res://video_shaders.gd")
+const SubtitleModels = preload("res://subtitle_models.gd")
+const LiveSubtitles = preload("res://live_subtitles.gd")
+const SubtitleDialog = preload("res://subtitle_dialog.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
 const SOFTWARE_DECODE_FLAG := "user://software-decode"
 const ENHANCE_MODE_FILE := "user://enhance-mode"
 const ENHANCE_MODES := ["off", "clear", "cinema", "super", "soft"]
 const AUDIO_EXTENSIONS := ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"]
 const VIDEO_CLICK_DELAY := 0.25
+const SUBTITLE_MENU_MANAGE_ID := 999
 
 @onready var _margin: MarginContainer = %Margin
 @onready var _viewport: PanelContainer = %Viewport
@@ -42,7 +46,9 @@ const VIDEO_CLICK_DELAY := 0.25
 @onready var _fullscreen: Button = %Fullscreen
 @onready var _decode_mode: Button = %DecodeMode
 @onready var _enhance: Button = %Enhance
+@onready var _subtitle_button: Button = %Subtitle
 @onready var _notice: Label = %Notice
+@onready var _subtitle_caption: Label = %SubtitleCaption
 
 var _icons: Dictionary = {}
 var _queue := Playlist.new()
@@ -58,6 +64,13 @@ var _hwdec_active := ""
 var _warned_hwdec_generation := -1
 var _hwdec_switched_by_user := false
 var _enhance_mode := "off"
+var _runtime_dir := ""
+var _subtitle_config: Dictionary = {}
+var _subtitle_lang := "off"
+var _pending_subtitle_lang := ""
+var _live_subtitles: Node
+var _subtitle_menu: PopupMenu
+var _subtitle_dialog: AcceptDialog
 var _open_error := ""
 var _advanced_automatically := false
 var _handled_end := false
@@ -116,6 +129,7 @@ func _ready() -> void:
 		_show_startup_error(error)
 		return
 	_media = media
+	_runtime_dir = runtime_dir
 	_picture.resized.connect(_sync_video_viewport_size)
 	_sync_video_viewport_size()
 	_sync_video_viewport_size.call_deferred()
@@ -134,6 +148,7 @@ func _ready() -> void:
 		if not enhance_error.is_empty():
 			_enhance_mode = "off"
 	_enhance.pressed.connect(_cycle_enhance_mode)
+	_setup_subtitles(headless)
 	_update_fullscreen_controls()
 	_home = OS.get_environment("USERPROFILE")
 	if _home.is_empty() or not DirAccess.dir_exists_absolute(_home):
@@ -184,6 +199,9 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if _live_subtitles != null:
+		_live_subtitles.shutdown()
+		_live_subtitles = null
 	if _media == null:
 		return
 	var media_ref: Object = _media
@@ -204,6 +222,7 @@ func _apply_icons() -> void:
 	_fullscreen.icon = _icons["fullscreen"]
 	_decode_mode.icon = _icons["hwdec"]
 	_enhance.icon = _icons["enhance"]
+	_subtitle_button.icon = _icons["subtitle"]
 	%Private.icon = _icons["shield"]
 	%QueueToggle.icon = _icons["playlist"]
 	_open_button.icon = _icons["folder"]
@@ -228,6 +247,7 @@ func _show_startup_error(message: String) -> void:
 	_open_button.disabled = true
 	_decode_mode.disabled = true
 	_enhance.disabled = true
+	_subtitle_button.disabled = true
 	%Private.disabled = true
 	%QueueToggle.disabled = true
 	_add.disabled = true
@@ -318,6 +338,8 @@ func _start_media(path: String, automatic: bool = false) -> void:
 	_picture.texture = null
 	_texture = null
 	_notice.hide()
+	_subtitle_caption.hide()
+	_subtitle_caption.text = ""
 	_update_video_tools()
 	_set_stage_status("正在打开…", true, path.get_file() if not _private else "")
 	_play_button.disabled = true
@@ -325,15 +347,23 @@ func _start_media(path: String, automatic: bool = false) -> void:
 	_open_error = _media.open_file(path) if FileAccess.file_exists(path) else "找不到文件"
 	if not _open_error.is_empty():
 		_media.stop()
+		if _live_subtitles != null:
+			_live_subtitles.clear_media()
+	elif _live_subtitles != null:
+		_live_subtitles.set_media(path)
 	_poll_elapsed = 0.10
 
 
 func _stop_media() -> void:
 	_video_click_version += 1
 	_media.stop()
+	if _live_subtitles != null:
+		_live_subtitles.clear_media()
 	_path = ""
 	_frame_stepping = false
 	_notice.hide()
+	_subtitle_caption.hide()
+	_subtitle_caption.text = ""
 	_state.clear()
 	_open_error = ""
 	_pending_resume = 0.0
@@ -514,6 +544,183 @@ func _update_enhance_button() -> void:
 			_enhance.tooltip_text = ("当前画质：原画（GPU 高质量缩放 + HDR 色调映射），点击或按 E 切换画质增强" if gpu else "当前画质：原画（无滤镜），点击或按 E 切换画质增强")
 
 
+func _setup_subtitles(headless: bool) -> void:
+	_live_subtitles = LiveSubtitles.new()
+	add_child(_live_subtitles)
+	_live_subtitles.setup(_media, _runtime_dir)
+	_live_subtitles.status_changed.connect(_show_notice)
+
+	_subtitle_menu = PopupMenu.new()
+	_subtitle_menu.id_pressed.connect(_on_subtitle_menu_selected)
+	add_child(_subtitle_menu)
+
+	_subtitle_dialog = SubtitleDialog.new()
+	_subtitle_dialog.models_updated.connect(_on_subtitle_models_updated)
+	add_child(_subtitle_dialog)
+
+	_subtitle_button.pressed.connect(_open_subtitle_menu)
+	_subtitle_config = SubtitleModels.load_config()
+	_rebuild_subtitle_menu()
+
+	var saved_lang: String = "off" if headless else str(_subtitle_config.get("target_lang", "off"))
+	if saved_lang != "off" and _has_required_subtitle_models(saved_lang):
+		_apply_subtitle_language(saved_lang, false, false)
+	else:
+		_subtitle_lang = "off"
+		_update_subtitle_button()
+
+
+func _rebuild_subtitle_menu() -> void:
+	if _subtitle_menu == null:
+		return
+	_subtitle_menu.clear()
+	for i in range(SubtitleModels.TARGET_LANGUAGES.size()):
+		var entry: Dictionary = SubtitleModels.TARGET_LANGUAGES[i]
+		var code: String = str(entry.get("code", "off"))
+		var label: String = str(entry.get("label", code))
+		_subtitle_menu.add_radio_check_item(label, i)
+		_subtitle_menu.set_item_checked(i, code == _subtitle_lang)
+		if i == 0:
+			_subtitle_menu.add_separator()
+	_subtitle_menu.add_separator()
+	_subtitle_menu.add_item("离线模型管理 / 下载…", SUBTITLE_MENU_MANAGE_ID)
+
+
+func _open_subtitle_menu() -> void:
+	if _subtitle_menu == null:
+		return
+	_subtitle_button.set_pressed_no_signal(_subtitle_lang != "off")
+	_rebuild_subtitle_menu()
+	_subtitle_menu.reset_size()
+	var btn_rect: Rect2 = _subtitle_button.get_global_rect()
+	var menu_size: Vector2 = Vector2(_subtitle_menu.get_contents_minimum_size())
+	var pos := Vector2(btn_rect.position.x, maxf(8.0, btn_rect.position.y - menu_size.y - 6.0))
+	_subtitle_menu.position = Vector2i(roundi(pos.x), roundi(pos.y))
+	_subtitle_menu.popup()
+
+
+func _on_subtitle_menu_selected(id: int) -> void:
+	if id == SUBTITLE_MENU_MANAGE_ID:
+		_open_subtitle_models_dialog()
+		return
+	if id < 0 or id >= SubtitleModels.TARGET_LANGUAGES.size():
+		return
+	var entry: Dictionary = SubtitleModels.TARGET_LANGUAGES[id]
+	var code: String = str(entry.get("code", "off"))
+	_select_subtitle_language(code)
+
+
+func _has_required_subtitle_models(lang_code: String) -> bool:
+	if lang_code == "off":
+		return true
+	var w_path: String = SubtitleModels.resolve_whisper_model(_subtitle_config, _runtime_dir)
+	if w_path.is_empty():
+		return false
+	if SubtitleModels.needs_translator(lang_code):
+		var t_path: String = SubtitleModels.resolve_translator_model(_subtitle_config, _runtime_dir)
+		if t_path.is_empty():
+			return false
+	return true
+
+
+func _select_subtitle_language(lang_code: String, persist: bool = true) -> void:
+	if not SubtitleModels.is_valid_language(lang_code):
+		return
+	if lang_code == "off":
+		_pending_subtitle_lang = ""
+		_apply_subtitle_language("off", persist, true)
+		return
+	if not _has_required_subtitle_models(lang_code):
+		_pending_subtitle_lang = lang_code
+		_subtitle_config["target_lang"] = lang_code
+		if persist and DisplayServer.get_name() != "headless":
+			SubtitleModels.save_config(_subtitle_config)
+		_update_subtitle_button()
+		var info: Dictionary = SubtitleModels.get_language_info(lang_code)
+		_show_notice("开启离线翻译字幕（%s）前需先准备本地模型" % str(info.get("label", lang_code)), true)
+		_open_subtitle_models_dialog()
+		return
+	_pending_subtitle_lang = ""
+	_apply_subtitle_language(lang_code, persist, true)
+
+
+func _apply_subtitle_language(lang_code: String, persist: bool = true, announce: bool = true) -> void:
+	_subtitle_lang = lang_code
+	_subtitle_config["target_lang"] = lang_code
+	if persist and DisplayServer.get_name() != "headless":
+		SubtitleModels.save_config(_subtitle_config)
+	_update_subtitle_button()
+	_rebuild_subtitle_menu()
+	if lang_code == "off":
+		_subtitle_caption.hide()
+		_subtitle_caption.text = ""
+		if _live_subtitles != null:
+			_live_subtitles.configure("off", "", "")
+		if announce:
+			_show_notice("已关闭实时离线翻译字幕")
+		return
+	var w_path: String = SubtitleModels.resolve_whisper_model(_subtitle_config, _runtime_dir)
+	var t_path: String = SubtitleModels.resolve_translator_model(_subtitle_config, _runtime_dir)
+	if _live_subtitles != null:
+		_live_subtitles.configure(lang_code, w_path, t_path)
+		if not _path.is_empty():
+			_live_subtitles.set_media(_path, float(_state.get("duration", 0.0)))
+	if announce:
+		var info: Dictionary = SubtitleModels.get_language_info(lang_code)
+		_show_notice("已开启离线实时字幕：%s" % str(info.get("label", lang_code)))
+
+
+func _open_subtitle_models_dialog() -> void:
+	if _subtitle_dialog == null:
+		return
+	var available: Vector2i = DisplayScale.available_dialog_size(DisplayScale.logical_viewport_size(get_window()))
+	_subtitle_dialog.open_manager(_runtime_dir, _subtitle_config, available)
+
+
+func _on_subtitle_models_updated(new_config: Dictionary) -> void:
+	_subtitle_config = new_config.duplicate(true)
+	var desired: String = _pending_subtitle_lang if not _pending_subtitle_lang.is_empty() else str(_subtitle_config.get("target_lang", "off"))
+	if desired != "off" and _has_required_subtitle_models(desired):
+		_pending_subtitle_lang = ""
+		_apply_subtitle_language(desired, true, true)
+	else:
+		_update_subtitle_button()
+
+
+func _update_subtitle_button() -> void:
+	var compact: bool = _is_compact_layout()
+	var active: bool = _subtitle_lang != "off"
+	_subtitle_button.custom_minimum_size = Vector2(32 if compact else 0, 32)
+	_subtitle_button.set_pressed_no_signal(active)
+	var info: Dictionary = SubtitleModels.get_language_info(_subtitle_lang)
+	_subtitle_button.text = "" if compact else str(info.get("short", "字幕"))
+	if active:
+		_subtitle_button.tooltip_text = "实时离线字幕：%s（点击或按 T 切换目标语种）" % str(info.get("label", _subtitle_lang))
+	else:
+		_subtitle_button.tooltip_text = "实时离线语音翻译字幕（点击或按 T 选择目标语种）"
+
+
+func _update_subtitle_caption(ready: bool, position: float, duration: float) -> void:
+	if _live_subtitles == null or not _live_subtitles.is_active() or not ready:
+		if _subtitle_caption.visible:
+			_subtitle_caption.hide()
+			_subtitle_caption.text = ""
+		return
+	_live_subtitles.update_playback(position, duration)
+	var line: String = _live_subtitles.get_subtitle_at(position)
+	if line.is_empty():
+		if _subtitle_caption.visible:
+			_subtitle_caption.hide()
+			_subtitle_caption.text = ""
+	else:
+		var max_w: float = maxf(240.0, _viewport.size.x * 0.84)
+		_subtitle_caption.custom_minimum_size = Vector2(minf(max_w, 680.0), 0.0)
+		_subtitle_caption.text = line
+		if not _subtitle_caption.visible:
+			_subtitle_caption.show()
+
+
+
 func _play_selected(id: int, automatic: bool = false) -> void:
 	if _private or not _queue.paths.has(id):
 		return
@@ -683,11 +890,13 @@ func _update_controls() -> void:
 	_play_button.icon = _icons["pause"] if playing else _icons["play"]
 	_open_button.theme_type_variation = &"OpenButton" if (ready or not _path.is_empty()) else (&"OpenButtonPrivate" if _private else &"OpenButtonIdle")
 	var duration: float = _state.get("duration", 0.0)
+	var pos: float = _state.get("position", 0.0)
 	_position.editable = ready and duration > 0.0 and _state.get("seekable", false)
 	if not _dragging:
 		_position.max_value = duration
-		_position.set_value_no_signal(_state.get("position", 0.0))
+		_position.set_value_no_signal(pos)
 	_time.text = "%s / %s" % [_format_time(_position.value), _format_time(duration)]
+	_update_subtitle_caption(ready, pos, duration)
 	if not error.is_empty():
 		_set_stage_status("无法播放：" + error, true)
 	elif ready:
@@ -813,6 +1022,7 @@ func _update_fullscreen_controls() -> void:
 	_queue_panel.visible = %QueueToggle.button_pressed and not fullscreen
 	_update_decode_button()
 	_update_enhance_button()
+	_update_subtitle_button()
 
 
 func _is_compact_layout() -> bool:
@@ -908,9 +1118,13 @@ func _sync_video_viewport_size() -> void:
 		_media.set_viewport_size(phys_w, phys_h)
 
 
+func _has_modal_dialog_open() -> bool:
+	return _files.visible or _private_files.visible or (_subtitle_dialog != null and _subtitle_dialog.visible)
+
+
 func _refresh_embedded_dialogs() -> void:
 	var available: Vector2i = DisplayScale.available_dialog_size(DisplayScale.logical_viewport_size(get_window()))
-	for dialog_node in [_files, _private_files]:
+	for dialog_node in [_files, _private_files, _subtitle_dialog]:
 		var dialog: Window = dialog_node as Window
 		if dialog != null and dialog.visible:
 			dialog.content_scale_factor = 1.0
@@ -921,7 +1135,7 @@ func _refresh_embedded_dialogs() -> void:
 func _video_input(event: InputEvent) -> void:
 	if not event is InputEventMouseButton or event.button_index != MOUSE_BUTTON_LEFT or not event.pressed:
 		return
-	if _files.visible or _private_files.visible:
+	if _has_modal_dialog_open():
 		return
 	get_viewport().set_input_as_handled()
 	_video_click_version += 1
@@ -938,7 +1152,7 @@ func _schedule_video_click_toggle(version: int) -> void:
 	await get_tree().create_timer(VIDEO_CLICK_DELAY).timeout
 	if _video_click_version != version:
 		return
-	if _media == null or _play_button.disabled or _files.visible or _private_files.visible:
+	if _media == null or _play_button.disabled or _has_modal_dialog_open():
 		return
 	_toggle_play()
 
@@ -948,7 +1162,7 @@ func _input(event: InputEvent) -> void:
 		return
 	if not event.pressed:
 		_space_down = false
-	if _media == null or _files.visible or _private_files.visible:
+	if _media == null or _has_modal_dialog_open():
 		return
 
 	# Keep both halves of the keystroke away from the focused button.
@@ -961,7 +1175,7 @@ func _input(event: InputEvent) -> void:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if not event is InputEventKey or not event.pressed or event.echo or _files.visible or _private_files.visible:
+	if not event is InputEventKey or not event.pressed or event.echo or _has_modal_dialog_open():
 		return
 	if event.keycode == KEY_O and event.ctrl_pressed and _media != null:
 		_choose_file()
@@ -978,6 +1192,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			KEY_E:
 				if _media != null:
 					_cycle_enhance_mode()
+			KEY_T:
+				if _media != null:
+					_open_subtitle_menu()
 			_:
 				return
 	else:

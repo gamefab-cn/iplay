@@ -2,6 +2,8 @@ extends Node
 
 const DisplayScale = preload("res://display_scale.gd")
 const VideoShaders = preload("res://video_shaders.gd")
+const SubtitleModels = preload("res://subtitle_models.gd")
+const LiveSubtitles = preload("res://live_subtitles.gd")
 
 
 func _ready() -> void:
@@ -73,12 +75,15 @@ func _ready() -> void:
 	if not await _check_enhance_mode(app, media):
 		return
 
+	if not _check_live_subtitles(app, media):
+		return
+
 	if not await _check_queue(app, media):
 		return
 
 	if not await _check_portrait_and_viewport_scaling(app, media):
 		return
-	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, enhance, playlist and privacy.")
+	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, enhance, live_subtitles, playlist and privacy.")
 	get_tree().quit()
 
 
@@ -434,6 +439,80 @@ func _check_video_click(app: Control, media: Object) -> bool:
 		return _fail_check("Double-clicking the video viewport should toggle fullscreen without pausing.")
 	if bool(app.call("_is_fullscreen")):
 		app.call("_toggle_fullscreen")
+	return true
+
+
+func _check_live_subtitles(app: Control, media: Object) -> bool:
+	var live: Node = app.get("_live_subtitles")
+	var sub_button: Button = app.get_node("%Subtitle")
+	var sub_dialog: AcceptDialog = app.get("_subtitle_dialog")
+	if live == null or sub_button == null or sub_dialog == null:
+		return _fail_check("Live subtitle components were not initialized.")
+
+	var bins: Dictionary = live.call("has_runtime_binaries")
+	if not bool(bins.get("ffmpeg", false)) or not bool(bins.get("whisper", false)) or not bool(bins.get("llama", false)):
+		return _fail_check("Bundled offline subtitle runtime binaries are missing: " + str(bins))
+
+	var runtime_dir: String = str(app.get("_runtime_dir"))
+	var ffmpeg_exit: int = int(media.run_hidden_sync(runtime_dir.path_join("ffmpeg.exe"), PackedStringArray(["-version"]), runtime_dir, 8000))
+	if ffmpeg_exit != 0:
+		return _fail_check("run_hidden_sync failed for ffmpeg -version: exit=" + str(ffmpeg_exit))
+
+	if not SubtitleModels.is_valid_language("zh-CN") or not SubtitleModels.is_valid_language("ja") \
+			or SubtitleModels.is_valid_language("xx-invalid"):
+		return _fail_check("SubtitleModels language validation failed.")
+	if not SubtitleModels.matches_detected_language("en", "English") \
+			or SubtitleModels.matches_detected_language("zh-TW", "chinese"):
+		return _fail_check("SubtitleModels detected language matching failed.")
+
+	var tmp_cfg: String = OS.get_user_data_dir().path_join("test_subtitle_cfg_%d.json" % OS.get_process_id())
+	if not SubtitleModels.save_config({"target_lang": "ja", "whisper_model": "", "translator_model": ""}, tmp_cfg):
+		return _fail_check("Failed to save subtitle config.")
+	var reloaded: Dictionary = SubtitleModels.load_config(tmp_cfg)
+	DirAccess.remove_absolute(tmp_cfg)
+	if str(reloaded.get("target_lang", "")) != "ja":
+		return _fail_check("Subtitle config persistence mismatch: " + str(reloaded))
+
+	# Silence detection: all-zero PCM should be silent; loud PCM should not be silent.
+	var silent_wav := PackedByteArray()
+	silent_wav.resize(44 + 640)
+	if not LiveSubtitles.is_pcm_silent(silent_wav):
+		return _fail_check("All-zero WAV was not detected as silent.")
+	var loud_wav := PackedByteArray()
+	loud_wav.resize(44 + 640)
+	for i in range(44, loud_wav.size(), 2):
+		loud_wav[i] = 0x00
+		loud_wav[i + 1] = 0x40
+	if LiveSubtitles.is_pcm_silent(loud_wav):
+		return _fail_check("Non-silent WAV was misclassified as silent.")
+
+	# Whisper response parsing & noise filtering.
+	var sample_whisper := '{"detected_language":"english","segments":[{"start":0.2,"end":2.4,"text":" [Music] "},{"start":2.5,"end":5.1,"text":" Hello world! "}]}'
+	var parsed: Dictionary = LiveSubtitles.parse_whisper_response(sample_whisper, 12.0)
+	var segs: Array = parsed.get("segments", [])
+	if str(parsed.get("detected_language", "")) != "english" or segs.size() != 1:
+		return _fail_check("Whisper verbose_json parsing failed: " + str(parsed))
+	var seg0: Dictionary = segs[0]
+	if absf(float(seg0.get("start", 0.0)) - 14.5) > 0.01 or str(seg0.get("text", "")) != "Hello world!":
+		return _fail_check("Whisper timestamp offset or text mismatch: " + str(seg0))
+
+	# Translation output cleanup (<think>, prefix, quotes) & cue lookup.
+	var sample_chat := '{"choices":[{"message":{"content":"<think>reasoning</think>\\n译文：\\"你好世界！\\""}}]}'
+	var cleaned: String = LiveSubtitles.parse_chat_translation(sample_chat)
+	if cleaned != "你好世界！":
+		return _fail_check("Translation cleanup failed, got: " + cleaned)
+	var cues: Array = [{"start": 1.0, "end": 3.0, "text": cleaned}]
+	if LiveSubtitles.lookup_cue_text(cues, 2.0) != "你好世界！" or not LiveSubtitles.lookup_cue_text(cues, 5.0).is_empty():
+		return _fail_check("Subtitle cue lookup failed.")
+
+	# Selecting a language when models are not installed should open the offline model dialog cleanly.
+	app.call("_select_subtitle_language", "zh-CN", false)
+	if not sub_dialog.visible:
+		return _fail_check("Selecting translation language without local models did not open SubtitleDialog.")
+	sub_dialog.hide()
+	app.call("_select_subtitle_language", "off", false)
+	if sub_button.button_pressed or sub_button.text != "字幕":
+		return _fail_check("Turning off subtitles did not restore Subtitle button state.")
 	return true
 
 
