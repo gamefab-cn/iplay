@@ -4,7 +4,7 @@
 
 ## 运行
 
-从 [Windows x64 构建](https://github.com/gamefab-cn/iplay/actions/workflows/windows.yml) 的 Artifacts 下载 `iplay-windows-x64`，完整解压里面的 `iplay-windows-x64.zip`，双击 `iplay.exe`。压缩包自带 libmpv、FFmpeg 和所需的 DLL，可离线播放本地媒体。可播放的格式取决于随包提供的解码器。
+从 [Windows x64 构建](https://github.com/gamefab-cn/iplay/actions/workflows/windows.yml) 的 Artifacts 下载 `iplay-windows-x64.zip`，完整解压后双击 `iplay.exe`。压缩包自带 libmpv、FFmpeg 和所需的 DLL，可离线播放本地媒体。可播放的格式取决于随包提供的解码器。
 
 iGodot 负责桌面界面，libmpv 负责解码和播放。支持的显卡和编码格式会尝试硬件解码，失败时由 libmpv 自动回退到软件解码。画面输出最高为 960×540。
 

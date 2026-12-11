@@ -58,8 +58,8 @@ jobs:
       - name: Export Windows player and test local playback
         run: python scripts/package-windows.py
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: iplay-windows-x64
           path: dist/iplay-windows-x64.zip
+          archive: false
           if-no-files-found: error
