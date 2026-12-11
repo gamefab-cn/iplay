@@ -16,12 +16,13 @@ func _ready() -> void:
 		if app.get("_texture") != null:
 			break
 	var texture: ImageTexture = app.get("_texture")
-	if texture == null or texture.get_size() != Vector2(960, 540):
+	if texture == null or texture.get_size() != Vector2(640, 360):
 		_fail("Video was not rendered: " + str(media.snapshot()))
 		return
 
 	var image := texture.get_image()
-	if image.get_pixel(200, 150).is_equal_approx(image.get_pixel(500, 300)):
+	var img_size := image.get_size()
+	if image.get_pixel(int(img_size.x * 0.2), int(img_size.y * 0.3)).is_equal_approx(image.get_pixel(int(img_size.x * 0.6), int(img_size.y * 0.3))):
 		_fail("The video texture does not contain the test bars.")
 		return
 
@@ -38,7 +39,7 @@ func _ready() -> void:
 		_fail("Could not seek: " + str(media.snapshot()))
 		return
 
-	if not await _check_video_tools(app, media, image.get_size()):
+	if not await _check_video_tools(app, media, img_size):
 		return
 
 	var play_button: Button = app.get_node("%Play")
@@ -66,7 +67,10 @@ func _ready() -> void:
 
 	if not await _check_queue(app, media):
 		return
-	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, hwdec, playlist and privacy.")
+
+	if not await _check_portrait_and_viewport_scaling(app, media):
+		return
+	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, playlist and privacy.")
 	get_tree().quit()
 
 
@@ -202,7 +206,7 @@ func _check_video_tools(app: Control, media: Object, expected_size: Vector2i) ->
 	var saved := Image.load_from_file(screenshot) if not screenshot.is_empty() else null
 	if saved == null or saved.is_empty() or saved.get_size() != expected_size:
 		return _fail_check("Screenshot did not contain the current video frame.")
-	if saved.get_pixel(200, 150).is_equal_approx(saved.get_pixel(500, 300)):
+	if saved.get_pixel(int(expected_size.x * 0.2), int(expected_size.y * 0.3)).is_equal_approx(saved.get_pixel(int(expected_size.x * 0.6), int(expected_size.y * 0.3))):
 		return _fail_check("Screenshot does not contain the video test bars.")
 	return true
 
@@ -295,6 +299,51 @@ func _check_queue(app: Control, media: Object) -> bool:
 	await get_tree().create_timer(0.25).timeout
 	if media.snapshot().position < 1.0:
 		return _fail_check("The regular playback position was lost during the private session.")
+	return true
+
+
+func _check_portrait_and_viewport_scaling(app: Control, media: Object) -> bool:
+	var portrait: String = OS.get_cmdline_user_args()[0].get_base_dir().path_join("竖屏测试.mp4")
+	if not FileAccess.file_exists(portrait):
+		return _fail_check("Portrait test fixture is missing: " + portrait)
+
+	media.set_viewport_size(900, 1600)
+	app.call("_start_media", portrait)
+	var portrait_tex: ImageTexture = null
+	for attempt in range(80):
+		await get_tree().create_timer(0.05).timeout
+		var candidate: ImageTexture = app.get("_texture")
+		if candidate != null and candidate.get_size() == Vector2(720, 1280):
+			portrait_tex = candidate
+			break
+	if portrait_tex == null:
+		var actual_tex: ImageTexture = app.get("_texture")
+		return _fail_check("Portrait video did not render at native 720x1280: " + str(actual_tex.get_size() if actual_tex != null else Vector2.ZERO))
+
+	var portrait_img := portrait_tex.get_image()
+	var left_edge: Color = portrait_img.get_pixel(4, int(1280 * 0.3))
+	var right_edge: Color = portrait_img.get_pixel(720 - 5, int(1280 * 0.3))
+	if maxf(left_edge.r, maxf(left_edge.g, left_edge.b)) <= 0.35 or maxf(right_edge.r, maxf(right_edge.g, right_edge.b)) <= 0.35:
+		return _fail_check("Portrait video frame contained baked-in black pillarbox bars: %s / %s" % [left_edge, right_edge])
+	if portrait_img.get_pixel(int(720 * 0.2), int(1280 * 0.3)).is_equal_approx(portrait_img.get_pixel(int(720 * 0.6), int(1280 * 0.3))):
+		return _fail_check("Portrait video texture does not contain the test bars.")
+
+	if not bool(media.snapshot().get("paused", false)):
+		media.toggle_pause()
+	await get_tree().create_timer(0.15).timeout
+	media.set_viewport_size(360, 640)
+	var resized_tex: ImageTexture = null
+	for attempt in range(30):
+		await get_tree().create_timer(0.05).timeout
+		var candidate: ImageTexture = app.get("_texture")
+		if candidate != null and candidate.get_size() == Vector2(360, 640):
+			resized_tex = candidate
+			break
+	if resized_tex == null:
+		var actual_resized: ImageTexture = app.get("_texture")
+		return _fail_check("Paused viewport resize did not rescale portrait video to 360x640: " + str(actual_resized.get_size() if actual_resized != null else Vector2.ZERO))
+
+	app.call("_sync_video_viewport_size")
 	return true
 
 

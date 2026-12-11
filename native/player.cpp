@@ -7,8 +7,10 @@
 #include <mpv/client.h>
 #include <mpv/render.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -46,9 +48,13 @@ class IplayMedia : public RefCounted {
     IPLAY_MPV_API(DECLARE)
 #undef DECLARE
 
-    static constexpr int width = 960;
-    static constexpr int height = 540;
-    static constexpr size_t stride = width * 4;
+    static constexpr int max_render_edge = 1920;
+    static constexpr double max_render_pixels = 1920.0 * 1080.0;
+    int viewport_width = 960;
+    int viewport_height = 540;
+    int render_width = 0;
+    int render_height = 0;
+    bool size_dirty = false;
     std::vector<uint8_t> pixels;
     PackedByteArray rgba;
 
@@ -71,6 +77,11 @@ class IplayMedia : public RefCounted {
             FreeLibrary(library);
             library = nullptr;
         }
+        pixels.clear();
+        rgba.resize(0);
+        render_width = 0;
+        render_height = 0;
+        size_dirty = false;
     }
 
     String describe(int code) const {
@@ -81,6 +92,11 @@ class IplayMedia : public RefCounted {
         double value = 0.0;
         return mpv_get_property_fn(player, name, MPV_FORMAT_DOUBLE, &value) >= 0 &&
                 std::isfinite(value) ? value : 0.0;
+    }
+
+    int64_t integer(const char *name) const {
+        int64_t value = 0;
+        return mpv_get_property_fn(player, name, MPV_FORMAT_INT64, &value) >= 0 ? value : 0;
     }
 
     bool flag(const char *name) const {
@@ -98,6 +114,45 @@ class IplayMedia : public RefCounted {
         return result;
     }
 
+    bool compute_render_size(int &out_w, int &out_h) const {
+        double dw = number("video-out-params/dw");
+        double dh = number("video-out-params/dh");
+        if (dw <= 0.0 || dh <= 0.0) {
+            dw = number("dwidth");
+            dh = number("dheight");
+        }
+        if (dw <= 0.0 || dh <= 0.0) {
+            dw = number("width");
+            dh = number("height");
+        }
+        if (dw <= 0.0 || dh <= 0.0) {
+            return false;
+        }
+        const int64_t rotate = integer("video-out-params/rotate");
+        if (std::llabs(rotate) % 180 == 90) {
+            std::swap(dw, dh);
+        }
+        double scale = 1.0;
+        if (viewport_width > 0 && viewport_height > 0) {
+            scale = std::min(scale, std::min(static_cast<double>(viewport_width) / dw,
+                                             static_cast<double>(viewport_height) / dh));
+        }
+        scale = std::min(scale, std::min(static_cast<double>(max_render_edge) / dw,
+                                         static_cast<double>(max_render_edge) / dh));
+        const double total_pixels = (dw * scale) * (dh * scale);
+        if (total_pixels > max_render_pixels) {
+            scale *= std::sqrt(max_render_pixels / total_pixels);
+        }
+        // Round to nearest even integers >= 2 for fast SIMD swscale, never exceeding max_render_edge.
+        auto align_even = [](double v) -> int {
+            const int rounded = static_cast<int>(std::lround(v * 0.5)) * 2;
+            return std::clamp(rounded, 2, max_render_edge);
+        };
+        out_w = align_even(dw * scale);
+        out_h = align_even(dh * scale);
+        return true;
+    }
+
 protected:
     static void _bind_methods() {
         ClassDB::bind_method(D_METHOD("start", "app_directory", "silent"), &IplayMedia::start);
@@ -107,12 +162,26 @@ protected:
         ClassDB::bind_method(D_METHOD("seek", "seconds"), &IplayMedia::seek);
         ClassDB::bind_method(D_METHOD("step_frame", "forward"), &IplayMedia::step_frame);
         ClassDB::bind_method(D_METHOD("set_hardware_decoding", "enabled"), &IplayMedia::set_hardware_decoding);
+        ClassDB::bind_method(D_METHOD("set_viewport_size", "width", "height"), &IplayMedia::set_viewport_size);
         ClassDB::bind_method(D_METHOD("snapshot"), &IplayMedia::snapshot);
         ClassDB::bind_method(D_METHOD("next_frame"), &IplayMedia::next_frame);
     }
 
 public:
     ~IplayMedia() override { close(); }
+
+    void set_viewport_size(int width, int height) {
+        if (width < 64 || height < 64) {
+            return;
+        }
+        const int clamped_w = std::clamp(width, 64, 16384);
+        const int clamped_h = std::clamp(height, 64, 16384);
+        if (clamped_w != viewport_width || clamped_h != viewport_height) {
+            viewport_width = clamped_w;
+            viewport_height = clamped_h;
+            size_dirty = true;
+        }
+    }
 
     String start(const String &app_directory, bool silent) {
         if (renderer) {
@@ -174,8 +243,9 @@ public:
         }
         hwdec_enabled = !silent;
         decode_generation = 0;
-        pixels.resize(stride * height + 63);
-        rgba.resize(static_cast<int64_t>(stride * height));
+        render_width = 0;
+        render_height = 0;
+        size_dirty = false;
         return {};
     }
 
@@ -213,6 +283,9 @@ public:
         finished = false;
         error = String();
         decode_generation += 1;
+        render_width = 0;
+        render_height = 0;
+        size_dirty = false;
         return {};
     }
 
@@ -228,6 +301,9 @@ public:
         finished = false;
         error = String();
         decode_generation += 1;
+        render_width = 0;
+        render_height = 0;
+        size_dirty = false;
     }
 
     void toggle_pause() {
@@ -312,7 +388,7 @@ public:
         state["seekable"] = loaded && flag("seekable");
         state["position"] = loaded ? number("time-pos") : 0.0;
         state["duration"] = loaded ? number("duration") : 0.0;
-        const bool has_video = loaded && number("width") > 0.0;
+        const bool has_video = loaded && (number("dwidth") > 0.0 || number("width") > 0.0);
         const bool albumart = has_video && flag("current-tracks/video/albumart");
         const String hwdec_current = (has_video && !albumart) ? text("hwdec-current") : String();
         const bool hwdec_active = !hwdec_current.is_empty() && hwdec_current != "no";
@@ -326,12 +402,35 @@ public:
     }
 
     Ref<Image> next_frame() {
-        if (!renderer || !loaded || !(mpv_render_context_update_fn(renderer) & MPV_RENDER_UPDATE_FRAME)) {
+        if (!renderer || !loaded) {
             return {};
         }
-        int size[] = {width, height};
+        const uint64_t update_flags = mpv_render_context_update_fn(renderer);
+        const bool has_new_frame = (update_flags & MPV_RENDER_UPDATE_FRAME) != 0;
+        if (!has_new_frame && !size_dirty) {
+            return {};
+        }
+        int target_w = 0;
+        int target_h = 0;
+        if (!compute_render_size(target_w, target_h)) {
+            return {};
+        }
+        if (!has_new_frame && target_w == render_width && target_h == render_height) {
+            size_dirty = false;
+            return {};
+        }
+        const size_t sw_stride = (static_cast<size_t>(target_w) * 4 + 63) & ~size_t(63);
+        const size_t needed_pixels = sw_stride * static_cast<size_t>(target_h) + 63;
+        if (pixels.size() < needed_pixels) {
+            pixels.resize(needed_pixels);
+        }
+        const int64_t rgba_size = static_cast<int64_t>(target_w) * static_cast<int64_t>(target_h) * 4;
+        if (rgba.size() != rgba_size) {
+            rgba.resize(rgba_size);
+        }
+        int size[] = {target_w, target_h};
         char format[] = "rgb0";
-        size_t line = stride;
+        size_t line = sw_stride;
         int no_wait = 0;
         const auto address = (reinterpret_cast<uintptr_t>(pixels.data()) + 63) & ~uintptr_t(63);
         auto *frame = reinterpret_cast<uint8_t *>(address);
@@ -343,14 +442,22 @@ public:
         if (mpv_render_context_render_fn(renderer, params) < 0) {
             return {};
         }
+        const size_t row_bytes = static_cast<size_t>(target_w) * 4;
         auto *data = rgba.ptrw();
-        for (size_t offset = 0; offset < stride * height; offset += 4) {
-            data[offset] = frame[offset];
-            data[offset + 1] = frame[offset + 1];
-            data[offset + 2] = frame[offset + 2];
-            data[offset + 3] = 255;
+        for (int y = 0; y < target_h; ++y) {
+            const uint8_t *src_row = frame + static_cast<size_t>(y) * sw_stride;
+            uint8_t *dst_row = data + static_cast<size_t>(y) * row_bytes;
+            for (size_t x = 0; x < row_bytes; x += 4) {
+                dst_row[x] = src_row[x];
+                dst_row[x + 1] = src_row[x + 1];
+                dst_row[x + 2] = src_row[x + 2];
+                dst_row[x + 3] = 255;
+            }
         }
-        return Image::create_from_data(width, height, false, Image::FORMAT_RGBA8, rgba);
+        render_width = target_w;
+        render_height = target_h;
+        size_dirty = false;
+        return Image::create_from_data(target_w, target_h, false, Image::FORMAT_RGBA8, rgba);
     }
 };
 

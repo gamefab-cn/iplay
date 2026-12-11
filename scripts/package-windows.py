@@ -78,6 +78,10 @@ def smoke_test(editor, template, package, work):
     run([package / "ffmpeg.exe", "-v", "error", "-f", "lavfi", "-i",
          "smptebars=size=640x360:rate=30", "-f", "lavfi", "-i", "sine=frequency=440",
          "-t", "6", "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-f", "mov", media])
+    portrait_media = work / "竖屏测试.mp4"
+    run([package / "ffmpeg.exe", "-v", "error", "-f", "lavfi", "-i",
+         "smptebars=size=720x1280:rate=30", "-f", "lavfi", "-i", "sine=frequency=440",
+         "-t", "3", "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-f", "mov", portrait_media])
     run_player(package / "iplay.exe", media, work / "iplayer.log", ["--quit-after", "120"])
 
     # Exercise the real export template and the same DLLs with a test-only main scene.

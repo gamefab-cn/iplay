@@ -100,6 +100,9 @@ func _ready() -> void:
 		_show_startup_error(error)
 		return
 	_media = media
+	_picture.resized.connect(_sync_video_viewport_size)
+	_sync_video_viewport_size()
+	_sync_video_viewport_size.call_deferred()
 	if headless:
 		_hwdec_enabled = false
 	elif FileAccess.file_exists(SOFTWARE_DECODE_FLAG):
@@ -522,7 +525,7 @@ func _process(delta: float) -> void:
 	if _state.get("video", false):
 		var image: Image = _media.next_frame()
 		if image != null:
-			if _texture == null:
+			if _texture == null or _texture.get_size() != Vector2(image.get_size()):
 				_texture = ImageTexture.create_from_image(image)
 				_picture.texture = _texture
 				_update_video_tools()
@@ -755,6 +758,24 @@ func _apply_display_scale(target_scale: float, initial: bool = false) -> void:
 	_refresh_embedded_dialogs()
 	_applying_scale = false
 	_update_fullscreen_controls()
+	_sync_video_viewport_size()
+	_sync_video_viewport_size.call_deferred()
+
+
+func _sync_video_viewport_size() -> void:
+	if _media == null:
+		return
+	var window := get_window()
+	if window == null:
+		return
+	var headless: bool = DisplayServer.get_name() == "headless"
+	if not headless and window.mode == Window.MODE_MINIMIZED:
+		return
+	var scale: float = maxf(window.content_scale_factor, 1.0)
+	var phys_w: int = roundi(_picture.size.x * scale)
+	var phys_h: int = roundi(_picture.size.y * scale)
+	if phys_w >= 64 and phys_h >= 64:
+		_media.set_viewport_size(phys_w, phys_h)
 
 
 func _refresh_embedded_dialogs() -> void:
