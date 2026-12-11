@@ -1,0 +1,3 @@
+{
+  "enabled_classes": ["RefCounted", "Image", "OS", "FileAccess", "XMLParser", "WorkerThreadPool", "Mutex", "Semaphore"]
+}

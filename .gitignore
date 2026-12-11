@@ -1,9 +1,6 @@
-node_modules/
-dist/
-target/
-src-tauri/gen/
-.venv/
-__pycache__/
-*.py[cod]
-/src-tauri/resources/runtime/*
-!/src-tauri/resources/runtime/NOTICE.txt
+/.build/
+/dist/
+/project/.godot/
+/project/bin/*
+!/project/bin/.gitkeep
+/native/.sconsign.dblite

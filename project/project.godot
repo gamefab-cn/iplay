@@ -1,0 +1,26 @@
+config_version=5
+
+[application]
+config/name="iplay"
+config/version="0.1.0"
+config/features=PackedStringArray("4.8", "GL Compatibility")
+run/main_scene="res://main.tscn"
+run/low_processor_mode=true
+run/low_processor_mode_sleep_usec=6900
+
+[display]
+window/size/viewport_width=960
+window/size/viewport_height=600
+window/size/window_width_override=960
+window/size/window_height_override=600
+window/dpi/allow_hidpi=true
+window/subwindows/embed_subwindows=false
+
+[physics]
+2d/physics_engine="Dummy"
+3d/physics_engine="Dummy"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.047, 0.055, 0.067, 1)

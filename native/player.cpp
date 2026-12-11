@@ -1,0 +1,300 @@
+#include <godot_cpp/classes/image.hpp>
+#include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/godot.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_byte_array.hpp>
+#include <mpv/client.h>
+#include <mpv/render.h>
+
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+using namespace godot;
+
+class IplayMedia : public RefCounted {
+    GDCLASS(IplayMedia, RefCounted)
+
+#ifdef _WIN32
+    HMODULE library = nullptr;
+#else
+    void *library = nullptr;
+#endif
+    mpv_handle *player = nullptr;
+    mpv_render_context *renderer = nullptr;
+    bool loading = false;
+    bool loaded = false;
+    bool finished = false;
+    String error;
+
+    // Resolve the client API as a single unit so a missing runtime becomes a UI error.
+#define IPLAY_MPV_API(X) \
+    X(mpv_client_api_version) X(mpv_create) X(mpv_initialize) \
+    X(mpv_set_option_string) X(mpv_command) X(mpv_get_property) \
+    X(mpv_wait_event) X(mpv_terminate_destroy) X(mpv_error_string) \
+    X(mpv_render_context_create) X(mpv_render_context_update) \
+    X(mpv_render_context_render) X(mpv_render_context_free)
+#define DECLARE(name) decltype(&name) name##_fn = nullptr;
+    IPLAY_MPV_API(DECLARE)
+#undef DECLARE
+
+    static constexpr int width = 960;
+    static constexpr int height = 540;
+    static constexpr size_t stride = width * 4;
+    std::vector<uint8_t> pixels;
+    PackedByteArray rgba;
+
+    template <class Pointer>
+    bool resolve(Pointer &target, const char *name) {
+#ifdef _WIN32
+        target = reinterpret_cast<Pointer>(GetProcAddress(library, name));
+#else
+        target = reinterpret_cast<Pointer>(dlsym(library, name));
+#endif
+        return target != nullptr;
+    }
+
+    void close() {
+        if (renderer) {
+            mpv_render_context_free_fn(renderer);
+            renderer = nullptr;
+        }
+        if (player) {
+            mpv_terminate_destroy_fn(player);
+            player = nullptr;
+        }
+        if (library) {
+#ifdef _WIN32
+            FreeLibrary(library);
+#else
+            dlclose(library);
+#endif
+            library = nullptr;
+        }
+    }
+
+    String describe(int code) const {
+        return String::utf8(mpv_error_string_fn(code));
+    }
+
+    double number(const char *name) const {
+        double value = 0.0;
+        return mpv_get_property_fn(player, name, MPV_FORMAT_DOUBLE, &value) >= 0 &&
+                std::isfinite(value) ? value : 0.0;
+    }
+
+    bool flag(const char *name) const {
+        int value = 0;
+        return mpv_get_property_fn(player, name, MPV_FORMAT_FLAG, &value) >= 0 && value != 0;
+    }
+
+protected:
+    static void _bind_methods() {
+        ClassDB::bind_method(D_METHOD("start", "app_directory", "silent"), &IplayMedia::start);
+        ClassDB::bind_method(D_METHOD("open_file", "path"), &IplayMedia::open_file);
+        ClassDB::bind_method(D_METHOD("toggle_pause"), &IplayMedia::toggle_pause);
+        ClassDB::bind_method(D_METHOD("seek", "seconds"), &IplayMedia::seek);
+        ClassDB::bind_method(D_METHOD("snapshot"), &IplayMedia::snapshot);
+        ClassDB::bind_method(D_METHOD("next_frame"), &IplayMedia::next_frame);
+    }
+
+public:
+    ~IplayMedia() override { close(); }
+
+    String start(const String &app_directory, bool silent) {
+        if (renderer) {
+            return {};
+        }
+#ifdef _WIN32
+        for (const String &name : {String("mpv-2.dll"), String("libmpv-2.dll")}) {
+            const Char16String path = app_directory.path_join(name).utf16();
+            library = LoadLibraryExW(reinterpret_cast<const wchar_t *>(path.get_data()),
+                    nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            if (library) {
+                break;
+            }
+        }
+#else
+        (void)app_directory;
+        library = dlopen("libmpv.so.2", RTLD_NOW | RTLD_LOCAL);
+#endif
+        if (!library) {
+#ifdef _WIN32
+            return "缺少 libmpv。请将 x64 mpv-2.dll 和依赖放在应用旁。";
+#else
+            return "缺少 libmpv。请安装 libmpv.so.2 对应的系统软件包。";
+#endif
+        }
+#define RESOLVE(name) if (!resolve(name##_fn, #name)) { close(); return "libmpv 缺少 " #name; }
+        IPLAY_MPV_API(RESOLVE)
+#undef RESOLVE
+        if (mpv_client_api_version_fn() >> 16 != 2) {
+            close();
+            return "需要 libmpv Client API 2.x。";
+        }
+        player = mpv_create_fn();
+        if (!player) {
+            close();
+            return "无法创建播放实例。";
+        }
+        const char *options[][2] = {
+            {"config", "no"}, {"terminal", "no"}, {"idle", "yes"}, {"vo", "libmpv"},
+            {"hwdec", "no"}, {"load-unsafe-playlists", "no"},
+            {"load-scripts", "no"}, {"osc", "no"}, {"ytdl", "no"},
+        };
+        for (const auto &option : options) {
+            const int code = mpv_set_option_string_fn(player, option[0], option[1]);
+            const bool missing_script_switch = code == MPV_ERROR_OPTION_NOT_FOUND &&
+                    (String(option[0]) == "load-scripts" || String(option[0]) == "osc" ||
+                            String(option[0]) == "ytdl");
+            if (code < 0 && !missing_script_switch) {
+                const String reason = String(option[0]) + ": " + describe(code);
+                close();
+                return reason;
+            }
+        }
+        if (silent) {
+            mpv_set_option_string_fn(player, "ao", "null");
+        }
+        int code = mpv_initialize_fn(player);
+        if (code >= 0) {
+            char api[] = MPV_RENDER_API_TYPE_SW;
+            mpv_render_param params[] = {{MPV_RENDER_PARAM_API_TYPE, api}, {MPV_RENDER_PARAM_INVALID, nullptr}};
+            code = mpv_render_context_create_fn(&renderer, player, params);
+        }
+        if (code < 0) {
+            const String reason = describe(code);
+            close();
+            return reason;
+        }
+        pixels.resize(stride * height + 63);
+        rgba.resize(static_cast<int64_t>(stride * height));
+        return {};
+    }
+
+    String open_file(const String &path) {
+        if (!player) {
+            return "播放内核未就绪。";
+        }
+        const CharString filename = path.utf8();
+        const char *resume[] = {"set", "pause", "no", nullptr};
+        mpv_command_fn(player, resume);
+        const char *args[] = {"loadfile", filename.get_data(), "replace", nullptr};
+        const int code = mpv_command_fn(player, args);
+        if (code < 0) {
+            return describe(code);
+        }
+        loading = true;
+        loaded = false;
+        finished = false;
+        error = String();
+        return {};
+    }
+
+    void toggle_pause() {
+        if (player && loaded) {
+            const char *args[] = {"cycle", "pause", nullptr};
+            mpv_command_fn(player, args);
+        }
+    }
+
+    void seek(double seconds) {
+        if (player && loaded && std::isfinite(seconds) && seconds >= 0) {
+            const CharString position = String::num(seconds, 3).utf8();
+            const char *args[] = {"seek", position.get_data(), "absolute", nullptr};
+            mpv_command_fn(player, args);
+        }
+    }
+
+    Dictionary snapshot() {
+        Dictionary state;
+        if (!player) {
+            return state;
+        }
+        for (int count = 0; count < 64; ++count) {
+            mpv_event *event = mpv_wait_event_fn(player, 0);
+            if (!event || event->event_id == MPV_EVENT_NONE) {
+                break;
+            }
+            if (event->event_id == MPV_EVENT_FILE_LOADED) {
+                loaded = true;
+                loading = false;
+            } else if (event->event_id == MPV_EVENT_END_FILE && event->data) {
+                const auto &ended = *static_cast<mpv_event_end_file *>(event->data);
+                if (ended.reason == MPV_END_FILE_REASON_EOF) {
+                    finished = true;
+                    loaded = false;
+                    loading = false;
+                } else if (ended.reason == MPV_END_FILE_REASON_ERROR) {
+                    error = describe(ended.error);
+                    loaded = false;
+                    loading = false;
+                }
+            }
+        }
+        state["loaded"] = loaded;
+        state["loading"] = loading;
+        state["finished"] = finished;
+        state["error"] = error;
+        state["paused"] = !loaded || flag("pause");
+        state["seekable"] = loaded && flag("seekable");
+        state["position"] = loaded ? number("time-pos") : 0.0;
+        state["duration"] = loaded ? number("duration") : 0.0;
+        state["video"] = loaded && number("width") > 0.0;
+        return state;
+    }
+
+    Ref<Image> next_frame() {
+        if (!renderer || !loaded || !(mpv_render_context_update_fn(renderer) & MPV_RENDER_UPDATE_FRAME)) {
+            return {};
+        }
+        int size[] = {width, height};
+        char format[] = "rgb0";
+        size_t line = stride;
+        int no_wait = 0;
+        const auto address = (reinterpret_cast<uintptr_t>(pixels.data()) + 63) & ~uintptr_t(63);
+        auto *frame = reinterpret_cast<uint8_t *>(address);
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_SW_SIZE, size}, {MPV_RENDER_PARAM_SW_FORMAT, format},
+            {MPV_RENDER_PARAM_SW_STRIDE, &line}, {MPV_RENDER_PARAM_SW_POINTER, frame},
+            {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &no_wait}, {MPV_RENDER_PARAM_INVALID, nullptr},
+        };
+        if (mpv_render_context_render_fn(renderer, params) < 0) {
+            return {};
+        }
+        auto *data = rgba.ptrw();
+        for (size_t offset = 0; offset < stride * height; offset += 4) {
+            data[offset] = frame[offset];
+            data[offset + 1] = frame[offset + 1];
+            data[offset + 2] = frame[offset + 2];
+            data[offset + 3] = 255;
+        }
+        return Image::create_from_data(width, height, false, Image::FORMAT_RGBA8, rgba);
+    }
+};
+
+static void register_media(ModuleInitializationLevel level) {
+    if (level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+        GDREGISTER_CLASS(IplayMedia);
+    }
+}
+
+extern "C" GDExtensionBool GDE_EXPORT iplay_media_init(
+        GDExtensionInterfaceGetProcAddress get_proc_address,
+        GDExtensionClassLibraryPtr library,
+        GDExtensionInitialization *initialization) {
+    GDExtensionBinding::InitObject init(get_proc_address, library, initialization);
+    init.register_initializer(register_media);
+    init.set_minimum_library_initialization_level(MODULE_INITIALIZATION_LEVEL_SCENE);
+    return init.init();
+}
