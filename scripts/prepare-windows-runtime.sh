@@ -53,7 +53,6 @@ install -m 755 "$prefix/bin/ffmpeg.exe" "$stage/ffmpeg.exe"
 install -m 644 "$work/ffmpeg/COPYING.LGPLv2.1" "$stage/licenses/FFmpeg-LGPL-2.1.txt"
 install -m 644 "$work/mpv/LICENSE.LGPL" "$stage/licenses/mpv-LGPL.txt"
 install -m 644 "${BASH_SOURCE[0]}" "$sources/prepare-windows-runtime.sh"
-cp "$work/ffmpeg/ffbuild/config.log" "$stage/licenses/FFmpeg-config.log"
 
 # Follow PE imports recursively and place every non-system DLL next to libmpv.
 declare -A checked packages
