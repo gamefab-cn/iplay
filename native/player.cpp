@@ -491,12 +491,12 @@ class IplayMedia : public RefCounted {
             set_prop("deband-threshold", "48");
             set_prop("deband-range", "16");
             set_prop("deband-grain", "10");
-            set_prop("contrast", "2");
-            set_prop("saturation", "4");
+            set_prop("contrast", "0");
+            set_prop("saturation", "0");
             set_prop("gamma", "0");
             set_prop("brightness", "0");
             set_prop("sharpen", "0");
-            set_gl_shaders({"fsr_easu.glsl", "cas.glsl"});
+            set_gl_shaders({"ravu-lite-ar-r3.hook"});
         } else if (mode == "soft") {
             set_prop("scale", "spline36");
             set_prop("deband", "yes");

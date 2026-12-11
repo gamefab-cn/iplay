@@ -203,12 +203,15 @@ func _check_enhance_mode(app: Control, media: Object) -> bool:
 	var shader_dir: String = VideoShaders.prepare_shader_dir()
 	if shader_dir.is_empty():
 		return _fail_check("VideoShaders.prepare_shader_dir() returned an empty path.")
-	for shader_name in ["cas.glsl", "fsr_easu.glsl"]:
+	for shader_name in ["cas.glsl", "ravu-lite-ar-r3.hook"]:
 		var shader_path: String = shader_dir.path_join(shader_name)
 		var shader_file := FileAccess.open(shader_path, FileAccess.READ)
 		if shader_file == null or shader_file.get_length() <= 0:
 			return _fail_check("Bundled shader was not extracted to user data dir: " + shader_path)
 		shader_file.close()
+	var ravu_text: String = FileAccess.get_file_as_string(shader_dir.path_join("ravu-lite-ar-r3.hook"))
+	if ravu_text.length() < 100000 or not ("//!TEXTURE ravu_lite_lut3" in ravu_text):
+		return _fail_check("RAVU-Lite-AR-r3 shader content is incomplete: " + str(ravu_text.length()))
 
 	var initial_mode: String = str(initial_snap.get("enhance_mode", ""))
 	if initial_mode != "off" or enhance_button.button_pressed or enhance_button.text != "原画":

@@ -137,6 +137,7 @@ def main():
         shutil.copy2(engine_license, licenses / "iGodot-LICENSE.txt")
         shutil.copy2(engine_copyright, licenses / "iGodot-COPYRIGHT.txt")
         shutil.copy2(BUILD / "godot-cpp" / "LICENSE.md", licenses / "godot-cpp-LICENSE.md")
+        shutil.copy2(ROOT / "third_party" / "mpv-prescalers-LGPL-3.0.txt", licenses / "mpv-prescalers-LGPL-3.0.txt")
         export(editor, PROJECT, package / "iplay.exe")
         for binary in package.iterdir():
             if binary.suffix.lower() in {".exe", ".dll"}:

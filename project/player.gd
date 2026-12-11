@@ -484,7 +484,7 @@ func _set_enhance_mode(mode: String, persist: bool = true) -> void:
 		"cinema":
 			_show_notice("画质增强：影院（GPU 锐化 + 对比度与色彩增强）" if gpu else "画质增强：影院（锐化 + 对比度与色彩增强）")
 		"super":
-			_show_notice("画质增强：超分（GPU FSR 空间超分 + CAS 锐化 + 去色带）" if gpu else "画质增强：超分（强效自适应锐化 + 去色带）")
+			_show_notice("画质增强：RAVU 超分（RAVU-Lite-AR 2× 梯度自适应超分 + GPU 去色带）" if gpu else "画质增强：超分（强效自适应锐化 + 去色带）")
 		"soft":
 			_show_notice("画质增强：护眼（GPU 去色带 + 柔和调色）" if gpu else "画质增强：护眼（去色带 + 柔和调色）")
 		_:
@@ -505,7 +505,7 @@ func _update_enhance_button() -> void:
 			_enhance.tooltip_text = ("当前画质：影院（GPU 锐化 + 对比度与色彩增强），点击或按 E 切换" if gpu else "当前画质：影院（锐化 + 对比度与色彩增强），点击或按 E 切换")
 		"super":
 			_enhance.text = "" if compact else "超分"
-			_enhance.tooltip_text = ("当前画质：超分（GPU FSR 空间超分 + CAS 锐化 + 去色带），点击或按 E 切换" if gpu else "当前画质：超分（强效自适应锐化 + 去色带），点击或按 E 切换")
+			_enhance.tooltip_text = ("当前画质：RAVU 超分（RAVU-Lite-AR 2× 梯度自适应超分 + GPU 去色带），点击或按 E 切换" if gpu else "当前画质：超分（强效自适应锐化 + 去色带），点击或按 E 切换")
 		"soft":
 			_enhance.text = "" if compact else "护眼"
 			_enhance.tooltip_text = ("当前画质：护眼（GPU 去色带 + 柔和调色），点击或按 E 切换" if gpu else "当前画质：护眼（去色带 + 柔和调色），点击或按 E 切换")
