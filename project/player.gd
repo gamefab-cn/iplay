@@ -5,6 +5,8 @@ const UiTheme = preload("res://ui_theme.gd")
 const DisplayScale = preload("res://display_scale.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
 const SOFTWARE_DECODE_FLAG := "user://software-decode"
+const ENHANCE_MODE_FILE := "user://enhance-mode"
+const ENHANCE_MODES := ["off", "clear", "cinema", "soft"]
 const AUDIO_EXTENSIONS := ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"]
 const VIDEO_CLICK_DELAY := 0.25
 
@@ -38,6 +40,7 @@ const VIDEO_CLICK_DELAY := 0.25
 @onready var _screenshot: Button = %Screenshot
 @onready var _fullscreen: Button = %Fullscreen
 @onready var _decode_mode: Button = %DecodeMode
+@onready var _enhance: Button = %Enhance
 @onready var _notice: Label = %Notice
 
 var _icons: Dictionary = {}
@@ -53,6 +56,7 @@ var _hwdec_fallback := false
 var _hwdec_active := ""
 var _warned_hwdec_generation := -1
 var _hwdec_switched_by_user := false
+var _enhance_mode := "off"
 var _open_error := ""
 var _advanced_automatically := false
 var _handled_end := false
@@ -114,6 +118,12 @@ func _ready() -> void:
 		_hwdec_enabled = true
 	_decode_mode.set_pressed_no_signal(_hwdec_enabled)
 	_decode_mode.toggled.connect(_set_hardware_decoding)
+	_enhance_mode = "off" if headless else _load_enhance_mode()
+	if _enhance_mode != "off":
+		var enhance_error: String = _media.set_enhance_mode(_enhance_mode)
+		if not enhance_error.is_empty():
+			_enhance_mode = "off"
+	_enhance.pressed.connect(_cycle_enhance_mode)
 	_update_fullscreen_controls()
 	_home = OS.get_environment("USERPROFILE")
 	if _home.is_empty() or not DirAccess.dir_exists_absolute(_home):
@@ -172,6 +182,7 @@ func _apply_icons() -> void:
 	_screenshot.icon = _icons["camera"]
 	_fullscreen.icon = _icons["fullscreen"]
 	_decode_mode.icon = _icons["hwdec"]
+	_enhance.icon = _icons["enhance"]
 	%Private.icon = _icons["shield"]
 	%QueueToggle.icon = _icons["playlist"]
 	_open_button.icon = _icons["folder"]
@@ -195,6 +206,7 @@ func _show_startup_error(message: String) -> void:
 	_set_stage_status(message, true)
 	_open_button.disabled = true
 	_decode_mode.disabled = true
+	_enhance.disabled = true
 	%Private.disabled = true
 	%QueueToggle.disabled = true
 	_add.disabled = true
@@ -400,6 +412,78 @@ func _update_decode_button() -> void:
 			_decode_mode.icon = _icons["swdec"]
 		_decode_mode.text = "" if compact else "软解"
 		_decode_mode.tooltip_text = "当前使用软件解码，点击切换为硬解"
+
+
+func _load_enhance_mode() -> String:
+	if not FileAccess.file_exists(ENHANCE_MODE_FILE):
+		return "off"
+	var file := FileAccess.open(ENHANCE_MODE_FILE, FileAccess.READ)
+	if file == null:
+		return "off"
+	var saved: String = file.get_as_text().strip_edges()
+	file.close()
+	return saved if saved in ENHANCE_MODES else "off"
+
+
+func _save_enhance_mode(mode: String) -> bool:
+	if mode == "off":
+		return not FileAccess.file_exists(ENHANCE_MODE_FILE) or DirAccess.remove_absolute(ENHANCE_MODE_FILE) == OK
+	var file := FileAccess.open(ENHANCE_MODE_FILE, FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_string(mode)
+	file.close()
+	return true
+
+
+func _cycle_enhance_mode() -> void:
+	var idx: int = ENHANCE_MODES.find(_enhance_mode)
+	var next_mode: String = ENHANCE_MODES[(idx + 1) % ENHANCE_MODES.size()]
+	_set_enhance_mode(next_mode, true)
+
+
+func _set_enhance_mode(mode: String, persist: bool = true) -> void:
+	if _media == null:
+		return
+	var error: String = _media.set_enhance_mode(mode)
+	if not error.is_empty():
+		_update_enhance_button()
+		_show_notice("无法切换画质增强：" + error, true)
+		return
+	_enhance_mode = mode
+	if persist and DisplayServer.get_name() != "headless" and not _save_enhance_mode(mode):
+		_show_notice("无法保存画质增强设置，本次切换仅在当前会话生效", true)
+		_update_enhance_button()
+		return
+	_update_enhance_button()
+	match mode:
+		"clear":
+			_show_notice("画质增强：清晰（自适应锐化 + 去色带）")
+		"cinema":
+			_show_notice("画质增强：影院（锐化 + 对比度与色彩增强）")
+		"soft":
+			_show_notice("画质增强：护眼（去色带 + 柔和调色）")
+		_:
+			_show_notice("画质模式：原画（无滤镜）")
+
+
+func _update_enhance_button() -> void:
+	var compact: bool = _is_compact_layout()
+	_enhance.custom_minimum_size = Vector2(32 if compact else 0, 32)
+	_enhance.set_pressed_no_signal(_enhance_mode != "off")
+	match _enhance_mode:
+		"clear":
+			_enhance.text = "" if compact else "清晰"
+			_enhance.tooltip_text = "当前画质：清晰（自适应锐化 + 去色带），点击或按 E 切换"
+		"cinema":
+			_enhance.text = "" if compact else "影院"
+			_enhance.tooltip_text = "当前画质：影院（锐化 + 对比度与色彩增强），点击或按 E 切换"
+		"soft":
+			_enhance.text = "" if compact else "护眼"
+			_enhance.tooltip_text = "当前画质：护眼（去色带 + 柔和调色），点击或按 E 切换"
+		_:
+			_enhance.text = "" if compact else "原画"
+			_enhance.tooltip_text = "当前画质：原画（无滤镜），点击或按 E 切换画质增强"
 
 
 func _play_selected(id: int, automatic: bool = false) -> void:
@@ -688,6 +772,7 @@ func _update_fullscreen_controls() -> void:
 	%QueueToggle.disabled = fullscreen or _media == null
 	_queue_panel.visible = %QueueToggle.button_pressed and not fullscreen
 	_update_decode_button()
+	_update_enhance_button()
 
 
 func _is_compact_layout() -> bool:
@@ -850,6 +935,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				_step_frame(true)
 			KEY_S:
 				_take_screenshot()
+			KEY_E:
+				if _media != null:
+					_cycle_enhance_mode()
 			_:
 				return
 	else:

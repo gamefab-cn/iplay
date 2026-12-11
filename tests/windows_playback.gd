@@ -69,12 +69,15 @@ func _ready() -> void:
 	if not await _check_decode_mode(app, media):
 		return
 
+	if not await _check_enhance_mode(app, media):
+		return
+
 	if not await _check_queue(app, media):
 		return
 
 	if not await _check_portrait_and_viewport_scaling(app, media):
 		return
-	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, playlist and privacy.")
+	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, enhance, playlist and privacy.")
 	get_tree().quit()
 
 
@@ -188,6 +191,39 @@ func _check_decode_mode(app: Control, media: Object) -> bool:
 		return _fail_check("Disabling decode toggle did not restore software decoding: " + str(sw))
 	if decode_button.theme_type_variation != &"TogglePillButton" or not bool(sw.get("loaded", false)):
 		return _fail_check("Switching back to software decoding broke playback state: " + str(sw))
+	return true
+
+
+func _check_enhance_mode(app: Control, media: Object) -> bool:
+	var enhance_button: Button = app.get_node("%Enhance")
+	var initial_mode: String = str(media.snapshot().get("enhance_mode", ""))
+	if initial_mode != "off" or enhance_button.button_pressed or enhance_button.text != "原画":
+		return _fail_check("Headless playback should start with enhance mode off: " + initial_mode)
+
+	var invalid_err: String = media.set_enhance_mode("invalid")
+	if invalid_err.is_empty():
+		return _fail_check("Invalid enhance mode should return an error.")
+
+	var expected_sequence: Array = [
+		["clear", "清晰", true],
+		["cinema", "影院", true],
+		["soft", "护眼", true],
+		["off", "原画", false],
+	]
+	for step in expected_sequence:
+		var target_mode: String = step[0]
+		var target_label: String = step[1]
+		var target_pressed: bool = step[2]
+		enhance_button.pressed.emit()
+		await get_tree().create_timer(0.25).timeout
+		var snap: Dictionary = media.snapshot()
+		if str(snap.get("enhance_mode", "")) != target_mode or not bool(snap.get("loaded", false)):
+			return _fail_check("Enhance preset %s failed to apply cleanly: %s" % [target_mode, str(snap)])
+		if enhance_button.button_pressed != target_pressed or enhance_button.text != target_label:
+			return _fail_check("Enhance button state mismatch for %s: pressed=%s text=%s" % [target_mode, str(enhance_button.button_pressed), enhance_button.text])
+		var tex: ImageTexture = app.get("_texture")
+		if tex == null or tex.get_size().x <= 0.0 or tex.get_size().y <= 0.0:
+			return _fail_check("Video texture became invalid under enhance preset: " + target_mode)
 	return true
 
 

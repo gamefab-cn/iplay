@@ -55,6 +55,8 @@ class IplayMedia : public RefCounted {
     int render_width = 0;
     int render_height = 0;
     bool size_dirty = false;
+    bool frame_dirty = false;
+    String enhance_mode = "off";
     std::vector<uint8_t> pixels;
     PackedByteArray rgba;
 
@@ -82,6 +84,8 @@ class IplayMedia : public RefCounted {
         render_width = 0;
         render_height = 0;
         size_dirty = false;
+        frame_dirty = false;
+        enhance_mode = "off";
     }
 
     String describe(int code) const {
@@ -162,6 +166,7 @@ protected:
         ClassDB::bind_method(D_METHOD("seek", "seconds"), &IplayMedia::seek);
         ClassDB::bind_method(D_METHOD("step_frame", "forward"), &IplayMedia::step_frame);
         ClassDB::bind_method(D_METHOD("set_hardware_decoding", "enabled"), &IplayMedia::set_hardware_decoding);
+        ClassDB::bind_method(D_METHOD("set_enhance_mode", "mode"), &IplayMedia::set_enhance_mode);
         ClassDB::bind_method(D_METHOD("set_viewport_size", "width", "height"), &IplayMedia::set_viewport_size);
         ClassDB::bind_method(D_METHOD("snapshot"), &IplayMedia::snapshot);
         ClassDB::bind_method(D_METHOD("next_frame"), &IplayMedia::next_frame);
@@ -212,6 +217,7 @@ public:
         }
         const char *options[][2] = {
             {"config", "no"}, {"terminal", "no"}, {"idle", "yes"}, {"vo", "libmpv"},
+            {"sws-scaler", "lanczos"},
             {"hwdec", silent ? "no" : "auto-copy"}, {"load-unsafe-playlists", "no"},
             {"save-position-on-quit", "no"}, {"resume-playback", "no"}, {"autoload-files", "no"},
             {"load-scripts", "no"}, {"osc", "no"}, {"ytdl", "no"},
@@ -246,6 +252,8 @@ public:
         render_width = 0;
         render_height = 0;
         size_dirty = false;
+        frame_dirty = false;
+        enhance_mode = "off";
         return {};
     }
 
@@ -347,6 +355,31 @@ public:
         return {};
     }
 
+    String set_enhance_mode(const String &mode) {
+        if (!player) {
+            return "播放内核未就绪。";
+        }
+        const char *vf_spec = nullptr;
+        if (mode == "off") {
+            vf_spec = "";
+        } else if (mode == "clear") {
+            vf_spec = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,cas=strength=0.45:planes=1]";
+        } else if (mode == "cinema") {
+            vf_spec = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,lutyuv=y=clip((val-(minval+maxval)/2)*1.08+(minval+maxval)/2),hue=s=1.12,cas=strength=0.50:planes=1]";
+        } else if (mode == "soft") {
+            vf_spec = "lavfi=[deband=1thr=0.024:2thr=0.024:3thr=0.024:range=16:blur=1,hue=s=0.92:b=-0.15]";
+        } else {
+            return "不支持的画质增强模式。";
+        }
+        const int code = mpv_set_property_string_fn(player, "vf", vf_spec);
+        if (code < 0) {
+            return describe(code);
+        }
+        enhance_mode = mode;
+        frame_dirty = true;
+        return {};
+    }
+
     Dictionary snapshot() {
         Dictionary state;
         if (!player) {
@@ -398,6 +431,7 @@ public:
         state["hwdec_active"] = hwdec_active ? hwdec_current : String();
         state["hwdec_fallback"] = hwdec_fallback;
         state["hwdec_generation"] = static_cast<int64_t>(decode_generation);
+        state["enhance_mode"] = enhance_mode;
         return state;
     }
 
@@ -407,7 +441,7 @@ public:
         }
         const uint64_t update_flags = mpv_render_context_update_fn(renderer);
         const bool has_new_frame = (update_flags & MPV_RENDER_UPDATE_FRAME) != 0;
-        if (!has_new_frame && !size_dirty) {
+        if (!has_new_frame && !size_dirty && !frame_dirty) {
             return {};
         }
         int target_w = 0;
@@ -415,7 +449,7 @@ public:
         if (!compute_render_size(target_w, target_h)) {
             return {};
         }
-        if (!has_new_frame && target_w == render_width && target_h == render_height) {
+        if (!has_new_frame && !frame_dirty && target_w == render_width && target_h == render_height) {
             size_dirty = false;
             return {};
         }
@@ -457,6 +491,7 @@ public:
         render_width = target_w;
         render_height = target_h;
         size_dirty = false;
+        frame_dirty = false;
         return Image::create_from_data(target_w, target_h, false, Image::FORMAT_RGBA8, rgba);
     }
 };
