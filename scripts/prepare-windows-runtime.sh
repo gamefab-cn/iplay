@@ -44,7 +44,7 @@ PKG_CONFIG_PATH="$(cygpath -m "$prefix/lib/pkgconfig")" \
     meson setup "$work/mpv-build" "$work/mpv" --wrap-mode=nodownload --buildtype=release \
     -Dgpl=false -Dcplayer=false -Dlibmpv=true -Ddefault_library=shared \
     -Dauto_features=disabled -Dwin32-threads=enabled -Dd3d11=enabled \
-    -Dshaderc=enabled -Dspirv-cross=enabled -Dwasapi=enabled
+    -Dshaderc=enabled -Dspirv-cross=enabled -Dgl=enabled -Dgl-win32=enabled -Dwasapi=enabled
 meson compile -C "$work/mpv-build" --jobs "$jobs"
 mpv="$(find "$work/mpv-build" -maxdepth 1 -type f -iname '*mpv*.dll' -print -quit)"
 test -n "$mpv"
