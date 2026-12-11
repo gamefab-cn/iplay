@@ -1,6 +1,7 @@
 extends Node
 
 const DisplayScale = preload("res://display_scale.gd")
+const VideoShaders = preload("res://video_shaders.gd")
 
 
 func _ready() -> void:
@@ -196,7 +197,20 @@ func _check_decode_mode(app: Control, media: Object) -> bool:
 
 func _check_enhance_mode(app: Control, media: Object) -> bool:
 	var enhance_button: Button = app.get_node("%Enhance")
-	var initial_mode: String = str(media.snapshot().get("enhance_mode", ""))
+	var initial_snap: Dictionary = media.snapshot()
+	if str(initial_snap.get("renderer", "")) != "sw" or bool(media.is_opengl()):
+		return _fail_check("Headless playback should fall back to software renderer: " + str(initial_snap))
+	var shader_dir: String = VideoShaders.prepare_shader_dir()
+	if shader_dir.is_empty():
+		return _fail_check("VideoShaders.prepare_shader_dir() returned an empty path.")
+	for shader_name in ["cas.glsl", "fsr_easu.glsl"]:
+		var shader_path: String = shader_dir.path_join(shader_name)
+		var shader_file := FileAccess.open(shader_path, FileAccess.READ)
+		if shader_file == null or shader_file.get_length() <= 0:
+			return _fail_check("Bundled shader was not extracted to user data dir: " + shader_path)
+		shader_file.close()
+
+	var initial_mode: String = str(initial_snap.get("enhance_mode", ""))
 	if initial_mode != "off" or enhance_button.button_pressed or enhance_button.text != "原画":
 		return _fail_check("Headless playback should start with enhance mode off: " + initial_mode)
 
@@ -207,6 +221,7 @@ func _check_enhance_mode(app: Control, media: Object) -> bool:
 	var expected_sequence: Array = [
 		["clear", "清晰", true],
 		["cinema", "影院", true],
+		["super", "超分", true],
 		["soft", "护眼", true],
 		["off", "原画", false],
 	]

@@ -3,10 +3,11 @@ extends Control
 const Playlist = preload("res://playlist.gd")
 const UiTheme = preload("res://ui_theme.gd")
 const DisplayScale = preload("res://display_scale.gd")
+const VideoShaders = preload("res://video_shaders.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
 const SOFTWARE_DECODE_FLAG := "user://software-decode"
 const ENHANCE_MODE_FILE := "user://enhance-mode"
-const ENHANCE_MODES := ["off", "clear", "cinema", "soft"]
+const ENHANCE_MODES := ["off", "clear", "cinema", "super", "soft"]
 const AUDIO_EXTENSIONS := ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"]
 const VIDEO_CLICK_DELAY := 0.25
 
@@ -101,7 +102,16 @@ func _ready() -> void:
 	if OS.has_feature("editor"):
 		runtime_dir = ProjectSettings.globalize_path("res://bin")
 	var headless := DisplayServer.get_name() == "headless"
-	var error: String = media.start(runtime_dir, headless)
+	var shader_dir: String = VideoShaders.prepare_shader_dir()
+	if not shader_dir.is_empty():
+		media.set_shader_directory(shader_dir)
+	var error: String = ""
+	if headless or RenderingServer.is_on_render_thread():
+		error = media.start(runtime_dir, headless)
+	else:
+		var result: Array = [""]
+		RenderingServer.call_on_render_thread(func() -> void: result[0] = media.start(runtime_dir, false))
+		error = str(result[0])
 	if not error.is_empty():
 		_show_startup_error(error)
 		return
@@ -171,6 +181,17 @@ func _ready() -> void:
 		_open_private_file(arguments[0])
 	else:
 		_receive_files(arguments)
+
+
+func _exit_tree() -> void:
+	if _media == null:
+		return
+	var media_ref: Object = _media
+	_media = null
+	if bool(media_ref.is_opengl()):
+		RenderingServer.call_on_render_thread(media_ref.shutdown)
+	else:
+		media_ref.shutdown()
 
 
 func _apply_icons() -> void:
@@ -456,34 +477,41 @@ func _set_enhance_mode(mode: String, persist: bool = true) -> void:
 		_update_enhance_button()
 		return
 	_update_enhance_button()
+	var gpu: bool = bool(_media.is_opengl())
 	match mode:
 		"clear":
-			_show_notice("画质增强：清晰（自适应锐化 + 去色带）")
+			_show_notice("画质增强：清晰（GPU 去色带 + AMD CAS 锐化）" if gpu else "画质增强：清晰（自适应锐化 + 去色带）")
 		"cinema":
-			_show_notice("画质增强：影院（锐化 + 对比度与色彩增强）")
+			_show_notice("画质增强：影院（GPU 锐化 + 对比度与色彩增强）" if gpu else "画质增强：影院（锐化 + 对比度与色彩增强）")
+		"super":
+			_show_notice("画质增强：超分（GPU FSR 空间超分 + CAS 锐化 + 去色带）" if gpu else "画质增强：超分（强效自适应锐化 + 去色带）")
 		"soft":
-			_show_notice("画质增强：护眼（去色带 + 柔和调色）")
+			_show_notice("画质增强：护眼（GPU 去色带 + 柔和调色）" if gpu else "画质增强：护眼（去色带 + 柔和调色）")
 		_:
-			_show_notice("画质模式：原画（无滤镜）")
+			_show_notice("画质模式：原画（GPU 高质量缩放 + HDR 色调映射）" if gpu else "画质模式：原画（无滤镜）")
 
 
 func _update_enhance_button() -> void:
 	var compact: bool = _is_compact_layout()
+	var gpu: bool = _media != null and bool(_media.is_opengl())
 	_enhance.custom_minimum_size = Vector2(32 if compact else 0, 32)
 	_enhance.set_pressed_no_signal(_enhance_mode != "off")
 	match _enhance_mode:
 		"clear":
 			_enhance.text = "" if compact else "清晰"
-			_enhance.tooltip_text = "当前画质：清晰（自适应锐化 + 去色带），点击或按 E 切换"
+			_enhance.tooltip_text = ("当前画质：清晰（GPU 去色带 + AMD CAS 锐化），点击或按 E 切换" if gpu else "当前画质：清晰（自适应锐化 + 去色带），点击或按 E 切换")
 		"cinema":
 			_enhance.text = "" if compact else "影院"
-			_enhance.tooltip_text = "当前画质：影院（锐化 + 对比度与色彩增强），点击或按 E 切换"
+			_enhance.tooltip_text = ("当前画质：影院（GPU 锐化 + 对比度与色彩增强），点击或按 E 切换" if gpu else "当前画质：影院（锐化 + 对比度与色彩增强），点击或按 E 切换")
+		"super":
+			_enhance.text = "" if compact else "超分"
+			_enhance.tooltip_text = ("当前画质：超分（GPU FSR 空间超分 + CAS 锐化 + 去色带），点击或按 E 切换" if gpu else "当前画质：超分（强效自适应锐化 + 去色带），点击或按 E 切换")
 		"soft":
 			_enhance.text = "" if compact else "护眼"
-			_enhance.tooltip_text = "当前画质：护眼（去色带 + 柔和调色），点击或按 E 切换"
+			_enhance.tooltip_text = ("当前画质：护眼（GPU 去色带 + 柔和调色），点击或按 E 切换" if gpu else "当前画质：护眼（去色带 + 柔和调色），点击或按 E 切换")
 		_:
 			_enhance.text = "" if compact else "原画"
-			_enhance.tooltip_text = "当前画质：原画（无滤镜），点击或按 E 切换画质增强"
+			_enhance.tooltip_text = ("当前画质：原画（GPU 高质量缩放 + HDR 色调映射），点击或按 E 切换画质增强" if gpu else "当前画质：原画（无滤镜），点击或按 E 切换画质增强")
 
 
 func _play_selected(id: int, automatic: bool = false) -> void:
@@ -612,14 +640,26 @@ func _process(delta: float) -> void:
 		_poll_elapsed = 0.0
 		_update_controls()
 	if _state.get("video", false):
-		var image: Image = _media.next_frame()
-		if image != null:
-			if _texture == null or _texture.get_size() != Vector2(image.get_size()):
-				_texture = ImageTexture.create_from_image(image)
-				_picture.texture = _texture
-				_update_video_tools()
-			else:
-				_texture.update(image)
+		if bool(_media.is_opengl()):
+			var target: Vector2i = _media.prepare_gl_frame()
+			if target.x > 0 and target.y > 0:
+				if _texture == null or _texture.get_size() != Vector2(target):
+					var blank := Image.create_empty(target.x, target.y, false, Image.FORMAT_RGBA8)
+					_texture = ImageTexture.create_from_image(blank)
+					_picture.texture = _texture
+					_update_video_tools()
+				var tex_id: int = RenderingServer.texture_get_native_handle(_texture.get_rid())
+				if tex_id > 0:
+					RenderingServer.call_on_render_thread(_media.render_gl_frame.bind(tex_id, target.x, target.y))
+		else:
+			var image: Image = _media.next_frame()
+			if image != null:
+				if _texture == null or _texture.get_size() != Vector2(image.get_size()):
+					_texture = ImageTexture.create_from_image(image)
+					_picture.texture = _texture
+					_update_video_tools()
+				else:
+					_texture.update(image)
 
 
 func _update_controls() -> void:
