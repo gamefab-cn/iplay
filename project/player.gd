@@ -30,6 +30,11 @@ func _ready() -> void:
 		_show_startup_error(error)
 		return
 	_media = media
+	# Start in the local profile and let the dialog retain the last folder it browsed.
+	var home := OS.get_environment("USERPROFILE")
+	if home.is_empty() or not DirAccess.dir_exists_absolute(home):
+		home = OS.get_user_data_dir()
+	_files.current_dir = home
 	_open_button.pressed.connect(_choose_file)
 	_play_button.pressed.connect(_toggle_play)
 	_files.file_selected.connect(_open_file)
@@ -50,7 +55,8 @@ func _show_startup_error(message: String) -> void:
 
 
 func _choose_file() -> void:
-	_files.popup_centered()
+	var available := get_window().size - Vector2i(24, 56)
+	_files.popup_centered(Vector2i(760, 480).min(available))
 
 
 func _open_file(path: String) -> void:

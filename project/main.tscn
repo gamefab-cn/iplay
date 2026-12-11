@@ -103,5 +103,6 @@ title = "打开本地媒体"
 size = Vector2i(760, 480)
 file_mode = 0
 access = 2
-use_native_dialog = true
+display_mode = 1
+use_native_dialog = false
 filters = PackedStringArray("*.mp4, *.mkv, *.mov, *.avi, *.webm, *.ogv, *.m4v, *.ts, *.mp3, *.wav, *.flac, *.ogg, *.m4a ; 常用媒体")
