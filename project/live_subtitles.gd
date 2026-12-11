@@ -630,9 +630,14 @@ static func is_pcm_silent(wav_bytes: PackedByteArray, rms_threshold: float = SIL
 	var data_offset: int = 44
 	var data_len: int = total - 44
 	while offset + 8 <= total and offset < 512:
-		var tag := "%c%c%c%c" % [wav_bytes[offset], wav_bytes[offset + 1], wav_bytes[offset + 2], wav_bytes[offset + 3]]
+		var is_data: bool = (
+			wav_bytes[offset] == 0x64
+			and wav_bytes[offset + 1] == 0x61
+			and wav_bytes[offset + 2] == 0x74
+			and wav_bytes[offset + 3] == 0x61
+		)
 		var sub_size: int = wav_bytes[offset + 4] | (wav_bytes[offset + 5] << 8) | (wav_bytes[offset + 6] << 16) | (wav_bytes[offset + 7] << 24)
-		if tag == "data":
+		if is_data:
 			data_offset = offset + 8
 			data_len = mini(sub_size, total - data_offset)
 			break

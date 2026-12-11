@@ -125,7 +125,9 @@ def run_player(executable, media, log, arguments):
         run([executable, "--headless", "--log-file", log, *arguments, "--", media], timeout=30)
     finally:
         if log.is_file():
-            print(log.read_text(encoding="utf-8", errors="replace"))
+            text = log.read_text(encoding="utf-8", errors="replace")
+            sys.stdout.buffer.write((text + "\n").encode("utf-8", errors="replace"))
+            sys.stdout.buffer.flush()
     output = log.read_text(encoding="utf-8", errors="replace")
     if "ERROR:" in output or "Godot Engine " not in output:
         raise RuntimeError(f"Failed to start {executable}")
