@@ -48,6 +48,11 @@ def run(command, timeout=120):
 
 
 def export(editor, project, target):
+    # Preload the extension on a clean checkout so the headless editor never
+    # reaches its interactive extension-discovery restart dialog.
+    cache = project / ".godot"
+    cache.mkdir(exist_ok=True)
+    (cache / "extension_list.cfg").write_text("res://media.gdextension\n", encoding="utf-8")
     run([editor, "--headless", "--path", project, "--import"])
     run([editor, "--headless", "--path", project, "--export-release", "Windows", target])
     if not all(target.with_suffix(suffix).is_file() for suffix in (".exe", ".pck")):
