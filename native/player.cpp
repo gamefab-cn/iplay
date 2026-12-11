@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #ifndef NOMINMAX
@@ -24,6 +25,8 @@ class IplayMedia : public RefCounted {
     HMODULE library = nullptr;
     mpv_handle *player = nullptr;
     mpv_render_context *renderer = nullptr;
+    int64_t requested_entry = 0;
+    int64_t started_entry = 0;
     bool loading = false;
     bool loaded = false;
     bool finished = false;
@@ -32,7 +35,7 @@ class IplayMedia : public RefCounted {
     // Resolve the client API as a single unit so a missing runtime becomes a UI error.
 #define IPLAY_MPV_API(X) \
     X(mpv_client_api_version) X(mpv_create) X(mpv_initialize) \
-    X(mpv_set_option_string) X(mpv_command) X(mpv_get_property) \
+    X(mpv_set_option_string) X(mpv_command) X(mpv_command_ret) X(mpv_free_node_contents) X(mpv_get_property) \
     X(mpv_wait_event) X(mpv_terminate_destroy) X(mpv_error_string) \
     X(mpv_render_context_create) X(mpv_render_context_update) \
     X(mpv_render_context_render) X(mpv_render_context_free)
@@ -86,6 +89,7 @@ protected:
     static void _bind_methods() {
         ClassDB::bind_method(D_METHOD("start", "app_directory", "silent"), &IplayMedia::start);
         ClassDB::bind_method(D_METHOD("open_file", "path"), &IplayMedia::open_file);
+        ClassDB::bind_method(D_METHOD("stop"), &IplayMedia::stop);
         ClassDB::bind_method(D_METHOD("toggle_pause"), &IplayMedia::toggle_pause);
         ClassDB::bind_method(D_METHOD("seek", "seconds"), &IplayMedia::seek);
         ClassDB::bind_method(D_METHOD("snapshot"), &IplayMedia::snapshot);
@@ -125,6 +129,7 @@ public:
         const char *options[][2] = {
             {"config", "no"}, {"terminal", "no"}, {"idle", "yes"}, {"vo", "libmpv"},
             {"hwdec", silent ? "no" : "auto-copy"}, {"load-unsafe-playlists", "no"},
+            {"save-position-on-quit", "no"}, {"resume-playback", "no"}, {"autoload-files", "no"},
             {"load-scripts", "no"}, {"osc", "no"}, {"ytdl", "no"},
         };
         for (const auto &option : options) {
@@ -165,15 +170,45 @@ public:
         const char *resume[] = {"set", "pause", "no", nullptr};
         mpv_command_fn(player, resume);
         const char *args[] = {"loadfile", filename.get_data(), "replace", nullptr};
-        const int code = mpv_command_fn(player, args);
+        mpv_node result{};
+        const int code = mpv_command_ret_fn(player, args, &result);
         if (code < 0) {
             return describe(code);
+        }
+        requested_entry = 0;
+        if (result.format == MPV_FORMAT_NODE_MAP) {
+            const mpv_node_list &map = *result.u.list;
+            for (int i = 0; i < map.num; ++i) {
+                if (std::strcmp(map.keys[i], "playlist_entry_id") == 0 &&
+                        map.values[i].format == MPV_FORMAT_INT64) {
+                    requested_entry = map.values[i].u.int64;
+                    break;
+                }
+            }
+        }
+        mpv_free_node_contents_fn(&result);
+        if (!requested_entry) {
+            stop();
+            return "libmpv 未返回媒体编号。";
         }
         loading = true;
         loaded = false;
         finished = false;
         error = String();
         return {};
+    }
+
+    void stop() {
+        if (player) {
+            const char *args[] = {"stop", nullptr};
+            mpv_command_fn(player, args);
+        }
+        requested_entry = 0;
+        started_entry = 0;
+        loading = false;
+        loaded = false;
+        finished = false;
+        error = String();
     }
 
     void toggle_pause() {
@@ -201,19 +236,26 @@ public:
             if (!event || event->event_id == MPV_EVENT_NONE) {
                 break;
             }
-            if (event->event_id == MPV_EVENT_FILE_LOADED) {
-                loaded = true;
-                loading = false;
+            if (event->event_id == MPV_EVENT_START_FILE && event->data) {
+                started_entry = static_cast<mpv_event_start_file *>(event->data)->playlist_entry_id;
+            } else if (event->event_id == MPV_EVENT_FILE_LOADED) {
+                if (requested_entry && started_entry == requested_entry) {
+                    loaded = true;
+                    loading = false;
+                }
             } else if (event->event_id == MPV_EVENT_END_FILE && event->data) {
                 const auto &ended = *static_cast<mpv_event_end_file *>(event->data);
-                if (ended.reason == MPV_END_FILE_REASON_EOF) {
-                    finished = true;
-                    loaded = false;
-                    loading = false;
-                } else if (ended.reason == MPV_END_FILE_REASON_ERROR) {
+                if (!requested_entry || ended.playlist_entry_id != requested_entry) {
+                    continue;
+                }
+                loaded = false;
+                loading = false;
+                finished = ended.reason == MPV_END_FILE_REASON_EOF;
+                if (ended.reason == MPV_END_FILE_REASON_ERROR) {
                     error = describe(ended.error);
-                    loaded = false;
-                    loading = false;
+                } else if (ended.reason == MPV_END_FILE_REASON_REDIRECT) {
+                    stop();
+                    error = "不支持播放列表文件，请选择媒体文件。";
                 }
             }
         }

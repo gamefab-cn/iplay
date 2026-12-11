@@ -1,6 +1,8 @@
-[gd_scene load_steps=4 format=3]
+[gd_scene load_steps=6 format=3]
 
 [ext_resource type="Script" path="res://player.gd" id="1"]
+[ext_resource type="Script" path="res://playlist_list.gd" id="2"]
+[ext_resource type="Script" path="res://private_picker.gd" id="3"]
 
 [sub_resource type="StyleBoxFlat" id="VideoBackground"]
 bg_color = Color(0.027, 0.032, 0.041, 1)
@@ -40,19 +42,24 @@ theme_override_constants/margin_bottom = 18
 layout_mode = 2
 theme_override_constants/separation = 13
 
-[node name="Viewport" type="PanelContainer" parent="Margin/Layout"]
+[node name="Content" type="HBoxContainer" parent="Margin/Layout"]
 layout_mode = 2
 size_flags_vertical = 3
+theme_override_constants/separation = 12
+
+[node name="Viewport" type="PanelContainer" parent="Margin/Layout/Content"]
+layout_mode = 2
+size_flags_horizontal = 3
 theme_override_styles/panel = SubResource("VideoBackground")
 
-[node name="Picture" type="TextureRect" parent="Margin/Layout/Viewport"]
+[node name="Picture" type="TextureRect" parent="Margin/Layout/Content/Viewport"]
 unique_name_in_owner = true
 layout_mode = 2
 mouse_filter = 2
 expand_mode = 1
 stretch_mode = 5
 
-[node name="Status" type="Label" parent="Margin/Layout/Viewport"]
+[node name="Status" type="Label" parent="Margin/Layout/Content/Viewport"]
 unique_name_in_owner = true
 layout_mode = 2
 mouse_filter = 2
@@ -60,6 +67,73 @@ text = "拖入媒体，或点击打开文件"
 horizontal_alignment = 1
 vertical_alignment = 1
 autowrap_mode = 2
+
+[node name="QueuePanel" type="PanelContainer" parent="Margin/Layout/Content"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(224, 0)
+layout_mode = 2
+
+[node name="Padding" type="MarginContainer" parent="Margin/Layout/Content/QueuePanel"]
+layout_mode = 2
+theme_override_constants/margin_left = 10
+theme_override_constants/margin_top = 9
+theme_override_constants/margin_right = 10
+theme_override_constants/margin_bottom = 9
+
+[node name="Queue" type="VBoxContainer" parent="Margin/Layout/Content/QueuePanel/Padding"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="QueueTitle" type="Label" parent="Margin/Layout/Content/QueuePanel/Padding/Queue"]
+layout_mode = 2
+text = "播放列表"
+
+[node name="QueueList" type="ItemList" parent="Margin/Layout/Content/QueuePanel/Padding/Queue"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+text_overrun_behavior = 3
+script = ExtResource("2")
+
+[node name="QueueActions" type="HBoxContainer" parent="Margin/Layout/Content/QueuePanel/Padding/Queue"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="AddFiles" type="Button" parent="Margin/Layout/Content/QueuePanel/Padding/Queue/QueueActions"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "添加文件"
+
+[node name="RemoveItem" type="Button" parent="Margin/Layout/Content/QueuePanel/Padding/Queue/QueueActions"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "移除"
+
+[node name="QueueModes" type="HBoxContainer" parent="Margin/Layout/Content/QueuePanel/Padding/Queue"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="RepeatMode" type="OptionButton" parent="Margin/Layout/Content/QueuePanel/Padding/Queue/QueueModes"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="Shuffle" type="CheckButton" parent="Margin/Layout/Content/QueuePanel/Padding/Queue/QueueModes"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "随机"
+
+[node name="PrivacyBar" type="HBoxContainer" parent="Margin/Layout"]
+layout_mode = 2
+alignment = 2
+
+[node name="Private" type="CheckButton" parent="Margin/Layout/PrivacyBar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "隐私模式"
+tooltip_text = "私密文件不会加入播放列表或保留打开位置"
 
 [node name="Controls" type="HBoxContainer" parent="Margin/Layout"]
 layout_mode = 2
@@ -72,6 +146,20 @@ layout_mode = 2
 disabled = true
 text = "播放"
 tooltip_text = "空格键"
+
+[node name="Previous" type="Button" parent="Margin/Layout/Controls"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "‹"
+tooltip_text = "上一项"
+disabled = true
+
+[node name="Next" type="Button" parent="Margin/Layout/Controls"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "›"
+tooltip_text = "下一项"
+disabled = true
 
 [node name="Position" type="HSlider" parent="Margin/Layout/Controls"]
 unique_name_in_owner = true
@@ -89,6 +177,13 @@ layout_mode = 2
 text = "00:00 / 00:00"
 horizontal_alignment = 2
 
+[node name="QueueToggle" type="Button" parent="Margin/Layout/Controls"]
+unique_name_in_owner = true
+layout_mode = 2
+toggle_mode = true
+text = "列表"
+tooltip_text = "显示播放列表"
+
 [node name="Open" type="Button" parent="Margin/Layout/Controls"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(100, 38)
@@ -100,8 +195,50 @@ tooltip_text = "Ctrl+O"
 unique_name_in_owner = true
 title = "打开本地媒体"
 size = Vector2i(760, 480)
-file_mode = 0
+file_mode = 1
 access = 2
 display_mode = 1
 use_native_dialog = false
 filters = PackedStringArray("*.mp4, *.mkv, *.mov, *.avi, *.webm, *.ogv, *.m4v, *.ts, *.mp3, *.wav, *.flac, *.ogg, *.m4a ; 常用媒体")
+
+[node name="PrivateFiles" type="ConfirmationDialog" parent="."]
+unique_name_in_owner = true
+title = "隐私模式 · 打开本地媒体"
+size = Vector2i(760, 480)
+dialog_hide_on_ok = false
+script = ExtResource("3")
+
+[node name="PrivateBody" type="VBoxContainer" parent="PrivateFiles"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 7
+
+[node name="PrivateToolbar" type="HBoxContainer" parent="PrivateFiles/PrivateBody"]
+layout_mode = 2
+
+[node name="PrivateDrives" type="OptionButton" parent="PrivateFiles/PrivateBody/PrivateToolbar"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="PrivateUp" type="Button" parent="PrivateFiles/PrivateBody/PrivateToolbar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "上一级"
+
+[node name="PrivateLocation" type="LineEdit" parent="PrivateFiles/PrivateBody/PrivateToolbar"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+placeholder_text = "文件夹或媒体路径"
+
+[node name="PrivateItems" type="ItemList" parent="PrivateFiles/PrivateBody"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="PrivateMessage" type="Label" parent="PrivateFiles/PrivateBody"]
+unique_name_in_owner = true
+layout_mode = 2
