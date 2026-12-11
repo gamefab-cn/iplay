@@ -1,6 +1,7 @@
 extends Control
 
 const Playlist = preload("res://playlist.gd")
+const PRIVATE_MODE_FLAG := "user://private-mode"
 
 @onready var _open_button: Button = %Open
 @onready var _play_button: Button = %Play
@@ -91,8 +92,13 @@ func _ready() -> void:
 	_position.drag_started.connect(func() -> void: _dragging = true)
 	_position.drag_ended.connect(_seek_after_drag)
 	_position.value_changed.connect(_seek_with_keyboard)
+	if FileAccess.file_exists(PRIVATE_MODE_FLAG):
+		%Private.set_pressed_no_signal(true)
+		_set_private(true, false)
 	var arguments := OS.get_cmdline_user_args()
-	if not arguments.is_empty():
+	if _private and not arguments.is_empty():
+		_open_private_file(arguments[0])
+	else:
 		_receive_files(arguments)
 
 
@@ -208,7 +214,7 @@ func _stop_media() -> void:
 	_update_controls()
 
 
-func _set_private(enabled: bool) -> void:
+func _set_private(enabled: bool, persist: bool = true) -> void:
 	if enabled and not _path.is_empty():
 		var regular_state: Dictionary = _media.snapshot()
 		_regular_resume_id = _queue.current if regular_state.get("loaded", false) else 0
@@ -217,6 +223,20 @@ func _set_private(enabled: bool) -> void:
 	%Private.text = "隐私模式已开启" if enabled else "隐私模式"
 	_stop_media()
 	_refresh_queue()
+	if persist and not _save_private_mode(enabled):
+		_status.text = "无法保存隐私模式设置，本次切换仅在当前会话生效"
+		_status.show()
+
+
+func _save_private_mode(enabled: bool) -> bool:
+	# The marker contains no media metadata. Its presence represents an enabled setting.
+	if enabled:
+		var flag := FileAccess.open(PRIVATE_MODE_FLAG, FileAccess.WRITE)
+		if flag == null:
+			return false
+		flag.close()
+		return true
+	return not FileAccess.file_exists(PRIVATE_MODE_FLAG) or DirAccess.remove_absolute(PRIVATE_MODE_FLAG) == OK
 
 
 func _play_selected(id: int, automatic: bool = false) -> void:
