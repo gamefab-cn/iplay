@@ -41,7 +41,7 @@ func _ready() -> void:
 func open(home: String, available: Vector2i) -> void:
 	_drives.select(0)
 	_browse(home)
-	popup_centered(Vector2i(720, 440).min(available))
+	popup_centered(Vector2i(720, 440).min(available).max(Vector2i.ONE))
 
 
 func _set_hint() -> void:

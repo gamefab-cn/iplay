@@ -1,5 +1,7 @@
 extends Node
 
+const DisplayScale = preload("res://display_scale.gd")
+
 
 func _ready() -> void:
 	var app: Control = load("res://main.tscn").instantiate()
@@ -56,13 +58,94 @@ func _ready() -> void:
 		_fail("Could not replay the media.")
 		return
 
+	if not _check_display_scale(app):
+		return
+
 	if not await _check_decode_mode(app, media):
 		return
 
 	if not await _check_queue(app, media):
 		return
-	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hwdec, playlist and privacy.")
+	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, hwdec, playlist and privacy.")
 	get_tree().quit()
+
+
+func _check_display_scale(app: Control) -> bool:
+	if not is_equal_approx(DisplayScale.normalize_scale(1.0), 1.0) \
+			or not is_equal_approx(DisplayScale.normalize_scale(1.25), 1.25) \
+			or not is_equal_approx(DisplayScale.normalize_scale(1.5), 1.5) \
+			or not is_equal_approx(DisplayScale.normalize_scale(2.0), 2.0) \
+			or not is_equal_approx(DisplayScale.normalize_scale(2.5), 2.5) \
+			or not is_equal_approx(DisplayScale.normalize_scale(0.5), 1.0) \
+			or not is_equal_approx(DisplayScale.normalize_scale(-2.0), 1.0) \
+			or not is_equal_approx(DisplayScale.normalize_scale(NAN), 1.0) \
+			or not is_equal_approx(DisplayScale.normalize_scale(8.0), 4.0):
+		return _fail_check("DisplayScale.normalize_scale did not normalize scale bounds.")
+
+	var uhd_usable := Rect2i(0, 0, 3840, 2080)
+	var uhd_decor := Vector2i(32, 78)
+	var uhd_offset := Vector2i(16, 62)
+	if DisplayScale.scaled_min_size(2.0, uhd_usable.size, uhd_decor) != Vector2i(960, 640):
+		return _fail_check("4K 200% minimum size mismatch.")
+	if DisplayScale.scaled_window_size(Vector2(960, 600), 2.0, uhd_usable.size, uhd_decor) != Vector2i(1920, 1200):
+		return _fail_check("4K 200% initial window size mismatch.")
+	if DisplayScale.centered_client_position(uhd_usable, Vector2i(1920, 1200), uhd_decor, uhd_offset) != Vector2i(960, 463):
+		return _fail_check("4K 200% centered window position mismatch.")
+
+	var fhd_usable := Rect2i(0, 0, 1920, 1020)
+	var fhd_decor := Vector2i(24, 58)
+	if DisplayScale.scaled_min_size(1.5, fhd_usable.size, fhd_decor) != Vector2i(720, 480):
+		return _fail_check("1080p 150% minimum size mismatch.")
+	if DisplayScale.scaled_window_size(Vector2(960, 600), 1.5, fhd_usable.size, fhd_decor) != Vector2i(1440, 900):
+		return _fail_check("1080p 150% initial window size mismatch.")
+
+	var small_usable := Rect2i(0, 0, 1280, 660)
+	var small_decor := Vector2i(16, 62)
+	var small_offset := Vector2i(8, 54)
+	if DisplayScale.scaled_min_size(2.0, small_usable.size, small_decor) != Vector2i(960, 598):
+		return _fail_check("Small display clamped minimum size mismatch.")
+	if DisplayScale.scaled_window_size(Vector2(960, 600), 2.0, small_usable.size, small_decor) != Vector2i(1264, 598):
+		return _fail_check("Small display clamped window size mismatch.")
+	if DisplayScale.centered_client_position(small_usable, Vector2i(1264, 598), small_decor, small_offset) != Vector2i(8, 54):
+		return _fail_check("Small display centered client position mismatch.")
+	if DisplayScale.clamp_client_position(Vector2i(-100, -100), small_usable, Vector2i(1264, 598), small_decor, small_offset) != Vector2i(8, 54):
+		return _fail_check("Client position clamping allowed off-screen placement.")
+
+	if DisplayScale.is_compact_width(0.0) or not DisplayScale.is_compact_width(600.0) \
+			or DisplayScale.is_compact_width(820.0) or DisplayScale.is_compact_width(960.0):
+		return _fail_check("DisplayScale.is_compact_width threshold check failed.")
+	if DisplayScale.available_dialog_size(Vector2(600, 350)) != Vector2i(576, 294) \
+			or DisplayScale.available_dialog_size(Vector2.ZERO) != Vector2i(760, 480):
+		return _fail_check("DisplayScale.available_dialog_size check failed.")
+
+	var window := get_window()
+	if not is_equal_approx(float(app.get("_ui_scale")), 1.0) or not is_equal_approx(window.content_scale_factor, 1.0):
+		return _fail_check("Headless initial HiDPI scale should default to 1.0.")
+
+	var original_size: Vector2i = window.size
+	app.call("_apply_display_scale", 2.0, false)
+	if not is_equal_approx(window.content_scale_factor, 2.0) or window.min_size != Vector2i(960, 640):
+		return _fail_check("Applying 2.0x display scale did not update content_scale_factor and min_size.")
+	var logical_2x: Vector2 = DisplayScale.logical_viewport_size(window)
+	if absf(logical_2x.x - float(window.size.x) / 2.0) > 1.0:
+		return _fail_check("Logical viewport width did not track 2.0x content_scale_factor: " + str(logical_2x))
+	var open_button: Button = app.get_node("%Open")
+	var decode_button: Button = app.get_node("%DecodeMode")
+	if logical_2x.x > 0.0 and logical_2x.x < DisplayScale.COMPACT_LOGICAL_WIDTH:
+		if not open_button.text.is_empty() or not decode_button.text.is_empty():
+			return _fail_check("Compact layout did not collapse button labels under 2.0x logical width.")
+	var expected_dialog_2x: Vector2i = (Vector2i(floori(logical_2x.x), floori(logical_2x.y)) - DisplayScale.DIALOG_MARGIN).max(Vector2i.ONE)
+	if DisplayScale.available_dialog_size(logical_2x) != expected_dialog_2x:
+		return _fail_check("Logical dialog bounds mismatch under 2.0x scale.")
+
+	app.call("_apply_display_scale", 1.0, false)
+	window.size = original_size
+	app.call("_update_fullscreen_controls")
+	if not is_equal_approx(window.content_scale_factor, 1.0) or window.min_size != Vector2i(480, 320):
+		return _fail_check("Restoring 1.0x display scale did not reset content_scale_factor and min_size.")
+	if DisplayScale.logical_viewport_size(window).x >= DisplayScale.COMPACT_LOGICAL_WIDTH and open_button.text != "打开文件":
+		return _fail_check("Restoring 1.0x display scale did not restore full button labels.")
+	return true
 
 
 func _check_decode_mode(app: Control, media: Object) -> bool:

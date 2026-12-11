@@ -2,6 +2,7 @@ extends Control
 
 const Playlist = preload("res://playlist.gd")
 const UiTheme = preload("res://ui_theme.gd")
+const DisplayScale = preload("res://display_scale.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
 const SOFTWARE_DECODE_FLAG := "user://software-decode"
 const AUDIO_EXTENSIONS := ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"]
@@ -68,6 +69,8 @@ var _space_down := false
 var _frame_stepping := false
 var _windowed_mode := Window.MODE_WINDOWED
 var _notice_version := 0
+var _ui_scale := 1.0
+var _applying_scale := false
 
 
 func _ready() -> void:
@@ -76,10 +79,13 @@ func _ready() -> void:
 	_apply_icons()
 	UiTheme.populate_shortcut_hints(_shortcut_hints)
 
-	get_window().min_size = Vector2i(480, 320)
+	var window := get_window()
+	_apply_display_scale(DisplayScale.detect_scale(window), true)
 	_fullscreen.pressed.connect(_toggle_fullscreen)
 	_viewport.gui_input.connect(_video_input)
-	get_window().size_changed.connect(_update_fullscreen_controls)
+	window.size_changed.connect(_on_window_size_changed)
+	window.dpi_changed.connect(_sync_display_scale)
+	window.focus_entered.connect(_sync_display_scale)
 	_update_fullscreen_controls()
 	if not ClassDB.class_exists("IplayMedia"):
 		_show_startup_error("播放扩展尚未构建，请先运行 scripts/build.py。")
@@ -192,13 +198,13 @@ func _show_startup_error(message: String) -> void:
 
 
 func _choose_file(append: bool = false) -> void:
-	var available := get_window().size - Vector2i(24, 56)
+	var available: Vector2i = DisplayScale.available_dialog_size(DisplayScale.logical_viewport_size(get_window()))
 	if _private:
 		_private_files.open(_home, available)
 	else:
 		_adding = append
 		_picker_order.clear()
-		_files.popup_centered(Vector2i(760, 480).min(available))
+		_files.popup_centered(Vector2i(760, 480).min(available).max(Vector2i.ONE))
 
 
 func _track_file_selection() -> void:
@@ -367,8 +373,7 @@ func _set_hardware_decoding(enabled: bool, persist: bool = true) -> void:
 
 
 func _update_decode_button() -> void:
-	var win_w: int = get_window().size.x
-	var compact: bool = win_w > 0 and win_w < 820
+	var compact: bool = _is_compact_layout()
 	_decode_mode.custom_minimum_size = Vector2(32 if compact else 0, 32)
 	if _hwdec_fallback and _hwdec_enabled:
 		_decode_mode.theme_type_variation = &"WarningPillButton"
@@ -654,8 +659,7 @@ func _toggle_fullscreen() -> void:
 
 func _update_fullscreen_controls() -> void:
 	var fullscreen := _is_fullscreen()
-	var win_w := get_window().size.x
-	var compact := win_w > 0 and win_w < 820
+	var compact: bool = _is_compact_layout()
 	if _icons.has("fullscreen"):
 		_fullscreen.icon = _icons["fullscreen_exit"] if fullscreen else _icons["fullscreen"]
 	_margin.add_theme_constant_override("margin_left", 8 if fullscreen else 14)
@@ -676,6 +680,91 @@ func _update_fullscreen_controls() -> void:
 	%QueueToggle.disabled = fullscreen or _media == null
 	_queue_panel.visible = %QueueToggle.button_pressed and not fullscreen
 	_update_decode_button()
+
+
+func _is_compact_layout() -> bool:
+	return DisplayScale.is_compact_width(DisplayScale.logical_viewport_size(get_window()).x)
+
+
+func _sync_display_scale() -> void:
+	if _applying_scale:
+		return
+	var detected: float = DisplayScale.detect_scale(get_window())
+	if not is_equal_approx(detected, _ui_scale):
+		_apply_display_scale(detected, false)
+
+
+func _on_window_size_changed() -> void:
+	if not _applying_scale:
+		_update_fullscreen_controls()
+
+
+func _apply_display_scale(target_scale: float, initial: bool = false) -> void:
+	var window := get_window()
+	if window == null:
+		return
+	var new_scale: float = DisplayScale.normalize_scale(target_scale)
+	var old_scale: float = maxf(_ui_scale, 1.0)
+	if not initial and is_equal_approx(new_scale, _ui_scale):
+		return
+
+	var prev_logical := Vector2(DisplayScale.BASE_WINDOW_SIZE)
+	if not initial:
+		var current_logical: Vector2 = DisplayScale.logical_viewport_size(window)
+		if current_logical.x > 0.0 and current_logical.y > 0.0:
+			prev_logical = current_logical
+		elif window.size.x > 0 and window.size.y > 0:
+			prev_logical = Vector2(window.size) / old_scale
+
+	_applying_scale = true
+	var headless: bool = DisplayServer.get_name() == "headless" or DisplayServer.get_screen_count() <= 0
+	var screen: int = -1 if headless else DisplayScale.resolve_screen(window)
+	var usable_rect: Rect2i = DisplayServer.screen_get_usable_rect(screen) if screen >= 0 else Rect2i()
+	var decor_size := Vector2i.ZERO
+	var decor_offset := Vector2i.ZERO
+	if not headless and window.mode == Window.MODE_WINDOWED:
+		decor_size = (window.get_size_with_decorations() - window.size).max(Vector2i.ZERO)
+		decor_offset = (window.position - window.get_position_with_decorations()).max(Vector2i.ZERO)
+
+	var min_limit: Vector2i = DisplayScale.scaled_min_size(new_scale, usable_rect.size, decor_size)
+	_ui_scale = new_scale
+	window.content_scale_factor = new_scale
+
+	if not headless and window.mode == Window.MODE_WINDOWED:
+		var overflows_work_area: bool = usable_rect.size.x > 0 and usable_rect.size.y > 0 and (
+			window.size.x + decor_size.x > usable_rect.size.x
+			or window.size.y + decor_size.y > usable_rect.size.y
+		)
+		var should_resize: bool = (not initial) or (not is_equal_approx(new_scale, 1.0)) or overflows_work_area
+		if should_resize:
+			var target_size: Vector2i = DisplayScale.scaled_window_size(prev_logical, new_scale, usable_rect.size, decor_size)
+			window.min_size = window.min_size.min(min_limit)
+			if target_size != window.size:
+				window.size = target_size
+			window.min_size = min_limit
+			if usable_rect.size.x > 0 and usable_rect.size.y > 0:
+				if initial:
+					window.position = DisplayScale.centered_client_position(usable_rect, window.size, decor_size, decor_offset)
+				else:
+					window.position = DisplayScale.clamp_client_position(window.position, usable_rect, window.size, decor_size, decor_offset)
+		else:
+			window.min_size = min_limit
+	else:
+		window.min_size = min_limit
+
+	_refresh_embedded_dialogs()
+	_applying_scale = false
+	_update_fullscreen_controls()
+
+
+func _refresh_embedded_dialogs() -> void:
+	var available: Vector2i = DisplayScale.available_dialog_size(DisplayScale.logical_viewport_size(get_window()))
+	for dialog_node in [_files, _private_files]:
+		var dialog: Window = dialog_node as Window
+		if dialog != null and dialog.visible:
+			dialog.content_scale_factor = 1.0
+			if dialog.size.x > available.x or dialog.size.y > available.y:
+				dialog.size = dialog.size.min(available).max(Vector2i.ONE)
 
 
 func _video_input(event: InputEvent) -> void:

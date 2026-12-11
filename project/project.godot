@@ -15,6 +15,7 @@ window/size/viewport_height=600
 window/size/window_width_override=960
 window/size/window_height_override=600
 window/dpi/allow_hidpi=true
+window/stretch/scale_mode="fractional"
 window/subwindows/embed_subwindows=true
 
 [physics]
