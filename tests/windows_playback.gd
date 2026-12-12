@@ -52,15 +52,25 @@ func _ready() -> void:
 	if media.snapshot().paused:
 		_fail("Space did not resume playback with the Play button focused.")
 		return
+	var previous_texture: ImageTexture = app.get("_texture")
 	media.seek(float(media.snapshot().duration) - 0.2)
-	await get_tree().create_timer(1.2).timeout
-	if not media.snapshot().finished:
-		_fail("End of file was not detected: " + str(media.snapshot()))
+	var rewound: Dictionary
+	var first_frame_ready := false
+	for attempt in range(60):
+		await get_tree().create_timer(0.05).timeout
+		rewound = media.snapshot()
+		var current_texture: ImageTexture = app.get("_texture")
+		if rewound.loaded and rewound.paused and absf(float(rewound.position)) <= 0.05 and current_texture != null and current_texture != previous_texture:
+			first_frame_ready = true
+			break
+	if not first_frame_ready:
+		_fail("Video did not stop on the first frame after EOF: " + str(rewound))
 		return
 	_press_space()
 	await get_tree().create_timer(0.5).timeout
-	if not media.snapshot().loaded:
-		_fail("Could not replay the media.")
+	var replay: Dictionary = media.snapshot()
+	if not replay.loaded or replay.paused or replay.position <= 0.05:
+		_fail("Could not replay the media from the first frame: " + str(replay))
 		return
 
 	if not await _check_video_click(app, media):

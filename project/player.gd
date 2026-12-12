@@ -285,7 +285,7 @@ func _open_private_file(path: String) -> void:
 		_start_media(path)
 
 
-func _start_media(path: String, automatic: bool = false) -> void:
+func _start_media(path: String, automatic: bool = false, paused: bool = false) -> void:
 	_video_click_version += 1
 	_path = path
 	_frame_stepping = false
@@ -304,16 +304,17 @@ func _start_media(path: String, automatic: bool = false) -> void:
 	_hwdec_switched_by_user = false
 	_update_decode_button()
 	get_window().title = "iplay · 隐私模式" if _private else "iplay · " + path.get_file()
-	_picture.texture = null
+	if not paused:
+		_picture.texture = null
 	_texture = null
 	_notice.hide()
 	_subtitle_caption.hide()
 	_subtitle_caption.text = ""
 	_update_video_tools()
-	_set_stage_status("正在打开…", true, path.get_file() if not _private else "")
+	_set_stage_status("正在打开…", not paused, path.get_file() if not _private else "")
 	_play_button.disabled = true
 	_position.editable = false
-	_open_error = _media.open_file(path) if FileAccess.file_exists(path) else "找不到文件"
+	_open_error = _media.open_file(path, paused) if FileAccess.file_exists(path) else "找不到文件"
 	if not _open_error.is_empty():
 		_media.stop()
 		if _live_subtitles != null:
@@ -890,15 +891,21 @@ func _update_controls() -> void:
 
 
 func _advance_after_playback(ended: bool, error: String) -> bool:
-	if _private or not _queue.current:
-		return false
 	if ended:
 		if _frame_stepping:
 			return false
-		if _queue.repeat == Playlist.RepeatMode.ONE:
-			_start_media(_path, true)
+		if not _private and _queue.current:
+			if _queue.repeat == Playlist.RepeatMode.ONE:
+				_start_media(_path, true)
+				return true
+			if _step_queue(1, true):
+				return true
+		if _texture != null:
+			_start_media(_path, false, true)
 			return true
-		return _step_queue(1, true)
+		return false
+	if _private or not _queue.current:
+		return false
 	_queue.mark_failed(_queue.current, error)
 	_refresh_queue()
 	return _advanced_automatically and _step_queue(1, true)

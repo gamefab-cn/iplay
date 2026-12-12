@@ -665,7 +665,7 @@ protected:
         ClassDB::bind_method(D_METHOD("shutdown"), &IplayMedia::shutdown);
         ClassDB::bind_method(D_METHOD("is_opengl"), &IplayMedia::is_opengl);
         ClassDB::bind_method(D_METHOD("set_shader_directory", "path"), &IplayMedia::set_shader_directory);
-        ClassDB::bind_method(D_METHOD("open_file", "path"), &IplayMedia::open_file);
+        ClassDB::bind_method(D_METHOD("open_file", "path", "paused"), &IplayMedia::open_file, DEFVAL(false));
         ClassDB::bind_method(D_METHOD("stop"), &IplayMedia::stop);
         ClassDB::bind_method(D_METHOD("toggle_pause"), &IplayMedia::toggle_pause);
         ClassDB::bind_method(D_METHOD("seek", "seconds"), &IplayMedia::seek);
@@ -894,13 +894,16 @@ public:
         return {};
     }
 
-    String open_file(const String &path) {
+    String open_file(const String &path, bool paused = false) {
         if (!player) {
             return "播放内核未就绪。";
         }
         const CharString filename = path.utf8();
-        const char *resume[] = {"set", "pause", "no", nullptr};
-        mpv_command_fn(player, resume);
+        const char *pause[] = {"set", "pause", paused ? "yes" : "no", nullptr};
+        const int pause_code = mpv_command_fn(player, pause);
+        if (pause_code < 0) {
+            return describe(pause_code);
+        }
         const char *args[] = {"loadfile", filename.get_data(), "replace", nullptr};
         mpv_node result{};
         const int code = mpv_command_ret_fn(player, args, &result);
