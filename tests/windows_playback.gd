@@ -31,7 +31,7 @@ func _ready() -> void:
 		return
 
 	var open_button: Button = app.get_node("%Open")
-	var files: FileDialog = app.get_node("%Files")
+	var files = app.get_node("%Files")
 	open_button.grab_focus()
 	_press_space()
 	if not media.snapshot().paused or files.visible:
@@ -285,12 +285,9 @@ func _check_queue(app: Control, media: Object) -> bool:
 
 	var queue: RefCounted = app.get("_queue")
 	var open: Button = app.get_node("%Open")
-	var files: FileDialog = app.get_node("%Files")
-	var private_picker: ConfirmationDialog = app.get_node("%PrivateFiles")
+	var files = app.get_node("%Files")
+	var private_picker: Window = app.get_node("%PrivateFiles")
 	var privacy: CheckButton = app.get_node("%Private")
-	var picker_items: ItemList = app.get("_picker_items")
-	if picker_items == null:
-		return _fail_check("The player could not register the file selection order.")
 
 	app.call("_receive_files", PackedStringArray([original, folder.path_join("不存在.mp4")]))
 	if queue.entries.size() != 2 or not await _wait_for_file(app, media, original):
@@ -330,8 +327,8 @@ func _check_queue(app: Control, media: Object) -> bool:
 		return _fail_check("Previous did not follow the shuffle history.")
 
 	files.current_dir = folder
-	var normal_directory := files.current_dir
-	var recent := FileDialog.get_recent_list()
+	var normal_directory: String = files.current_dir
+	var recent: PackedStringArray = files.recent_directories()
 	var entries: Array = queue.entries.duplicate()
 	var selection: int = app.get("_selected")
 	media.seek(1.25)
@@ -341,14 +338,14 @@ func _check_queue(app: Control, media: Object) -> bool:
 	if not private_picker.visible or files.visible:
 		return _fail_check("Privacy mode did not use the private file picker.")
 	private_picker.call("_browse", private_folder)
-	private_picker.call("_open_path", private_file)
+	private_picker.call("_submit_path", private_file)
 	if not await _wait_for_file(app, media, private_file):
 		return _fail_check("The private picker did not play the selected file.")
-	if queue.entries != entries or files.current_dir != normal_directory or FileDialog.get_recent_list() != recent:
+	if queue.entries != entries or files.current_dir != normal_directory or files.recent_directories() != recent:
 		return _fail_check("Private playback changed the playlist or normal picker history.")
 
 	open.pressed.emit()
-	var private_location: LineEdit = private_picker.get_node("%PrivateLocation")
+	var private_location: LineEdit = private_picker.get_node("%Location")
 	var home := DirAccess.open(app.get("_home"))
 	if private_location.text != home.get_current_dir():
 		return _fail_check("The private picker retained the previous directory.")

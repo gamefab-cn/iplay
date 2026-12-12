@@ -2,7 +2,7 @@
 
 [ext_resource type="Script" path="res://player.gd" id="1"]
 [ext_resource type="Script" path="res://playlist_list.gd" id="2"]
-[ext_resource type="Script" path="res://private_picker.gd" id="3"]
+[ext_resource type="PackedScene" path="res://media_picker.tscn" id="3"]
 
 [node name="Iplay" type="Control"]
 layout_mode = 3
@@ -391,62 +391,9 @@ tooltip_text = "Ctrl+O"
 theme_type_variation = &"OpenButtonIdle"
 text = "打开文件"
 
-[node name="Files" type="FileDialog" parent="."]
+[node name="Files" parent="." instance=ExtResource("3")]
 unique_name_in_owner = true
-title = "打开本地媒体"
-size = Vector2i(760, 480)
-file_mode = 1
-access = 2
-display_mode = 1
-use_native_dialog = false
-filters = PackedStringArray("*.mp4, *.mkv, *.mov, *.avi, *.webm, *.ogv, *.m4v, *.ts, *.mp3, *.wav, *.flac, *.ogg, *.m4a ; 常用媒体")
 
-[node name="PrivateFiles" type="ConfirmationDialog" parent="."]
+[node name="PrivateFiles" parent="." instance=ExtResource("3")]
 unique_name_in_owner = true
-title = "隐私模式 · 打开本地媒体"
-size = Vector2i(760, 480)
-dialog_hide_on_ok = false
-script = ExtResource("3")
-
-[node name="PrivateBody" type="VBoxContainer" parent="PrivateFiles"]
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-grow_horizontal = 2
-grow_vertical = 2
-theme_override_constants/separation = 10
-
-[node name="PrivateToolbar" type="HBoxContainer" parent="PrivateFiles/PrivateBody"]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="PrivateDrives" type="OptionButton" parent="PrivateFiles/PrivateBody/PrivateToolbar"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 32)
-layout_mode = 2
-
-[node name="PrivateUp" type="Button" parent="PrivateFiles/PrivateBody/PrivateToolbar"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 32)
-layout_mode = 2
-text = "上一级"
-
-[node name="PrivateLocation" type="LineEdit" parent="PrivateFiles/PrivateBody/PrivateToolbar"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 32)
-layout_mode = 2
-size_flags_horizontal = 3
-theme_type_variation = &"PrivateLineEdit"
-placeholder_text = "文件夹或媒体路径"
-
-[node name="PrivateItems" type="ItemList" parent="PrivateFiles/PrivateBody"]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_vertical = 3
-theme_type_variation = &"PrivateItemList"
-fixed_icon_size = Vector2i(15, 15)
-
-[node name="PrivateMessage" type="Label" parent="PrivateFiles/PrivateBody"]
-unique_name_in_owner = true
-layout_mode = 2
-theme_type_variation = &"MutedHint"
+private_mode = true

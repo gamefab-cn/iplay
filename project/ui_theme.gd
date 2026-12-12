@@ -151,6 +151,11 @@ static func create_icons() -> Dictionary:
 		"shuffle": svg_icon(_svg_wrap(13, '<path d="M16 4h4v4"/><path d="M4 18L20 4"/><path d="M20 16v4h-4"/><path d="M14.5 14.5L20 20"/><path d="M4 6l5.5 5.5"/>')),
 		"repeat": svg_icon(_svg_wrap(13, '<path d="M17 3l3 3-3 3"/><path d="M4 11V9a3 3 0 0 1 3-3h13"/><path d="M7 21l-3-3 3-3"/><path d="M20 13v2a3 3 0 0 1-3 3H4"/>')),
 		"chevron": svg_icon(_svg_wrap(12, '<path d="M7 10l5 5 5-5"/>', "2.0")),
+		"back": svg_icon(_svg_wrap(14, '<path d="M19 12H5m6-6-6 6 6 6"/>')),
+		"forward": svg_icon(_svg_wrap(14, '<path d="M5 12h14m-6-6 6 6-6 6"/>')),
+		"desktop": svg_icon(_svg_wrap(14, '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v3m-4 0h8"/>')),
+		"download": svg_icon(_svg_wrap(14, '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>')),
+		"more": svg_icon(_svg_filled(15, '<circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/>')),
 		"up": svg_icon(_svg_wrap(13, '<path d="M12 19V5"/><path d="M6.5 10.5L12 5l5.5 5.5"/>', "1.9")),
 		"warn": svg_icon(_svg_wrap(13, '<path d="M12 4L3.5 19h17L12 4z"/><path d="M12 10v4"/><circle cx="12" cy="16.5" r="0.9" fill="#ffffff" stroke="none"/>')),
 		"film": svg_icon(_svg_wrap(14, '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M8 5v14"/><path d="M16 5v14"/><path d="M3.5 9.5H8"/><path d="M3.5 14.5H8"/><path d="M16 9.5h4.5"/><path d="M16 14.5h4.5"/>', "1.7")),
@@ -188,16 +193,6 @@ static func create_icons() -> Dictionary:
 			+ '</svg>'
 		),
 	}
-
-
-static func make_private_dialog_border() -> StyleBoxFlat:
-	var box := flat(BG_SURFACE, 12, PRIVACY, 1, 10.0, 28.0, 10.0, 8.0, 18, 0.60)
-	box.border_width_top = 2
-	box.expand_margin_left = 8.0
-	box.expand_margin_top = 32.0
-	box.expand_margin_right = 8.0
-	box.expand_margin_bottom = 8.0
-	return box
 
 
 static func populate_shortcut_hints(container: HBoxContainer) -> void:

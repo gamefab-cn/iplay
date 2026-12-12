@@ -1,0 +1,167 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://media_picker.gd" id="1"]
+
+[node name="MediaPicker" type="Window"]
+title = "打开本地媒体"
+size = Vector2i(820, 500)
+visible = false
+transient = true
+exclusive = true
+borderless = true
+unresizable = true
+transparent_bg = true
+script = ExtResource("1")
+
+[node name="PickerPanel" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Stack" type="VBoxContainer" parent="PickerPanel"]
+theme_override_constants/separation = 9
+
+[node name="Heading" type="HBoxContainer" parent="PickerPanel/Stack"]
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="PickerPanel/Stack/Heading"]
+unique_name_in_owner = true
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 21
+text = "打开本地媒体"
+
+[node name="Close" type="Button" parent="PickerPanel/Stack/Heading"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(30, 30)
+tooltip_text = "关闭（Esc）"
+accessibility_name = "关闭"
+
+[node name="Toolbar" type="HBoxContainer" parent="PickerPanel/Stack"]
+theme_override_constants/separation = 6
+
+[node name="Back" type="Button" parent="PickerPanel/Stack/Toolbar"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(32, 34)
+tooltip_text = "返回（Alt+←）"
+accessibility_name = "返回（Alt+←）"
+
+[node name="Forward" type="Button" parent="PickerPanel/Stack/Toolbar"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(32, 34)
+tooltip_text = "前进（Alt+→）"
+accessibility_name = "前进（Alt+→）"
+
+[node name="Up" type="Button" parent="PickerPanel/Stack/Toolbar"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(32, 34)
+tooltip_text = "上一级（Alt+↑）"
+accessibility_name = "上一级（Alt+↑）"
+
+[node name="Drives" type="OptionButton" parent="PickerPanel/Stack/Toolbar"]
+unique_name_in_owner = true
+tooltip_text = "切换磁盘"
+
+[node name="Location" type="LineEdit" parent="PickerPanel/Stack/Toolbar"]
+unique_name_in_owner = true
+size_flags_horizontal = 3
+custom_minimum_size = Vector2(0, 34)
+placeholder_text = "输入文件夹或文件路径"
+accessibility_name = "路径"
+
+[node name="Favorite" type="Button" parent="PickerPanel/Stack/Toolbar"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(32, 34)
+text = "☆"
+tooltip_text = "收藏或取消收藏此文件夹"
+accessibility_name = "收藏文件夹"
+
+[node name="Options" type="MenuButton" parent="PickerPanel/Stack/Toolbar"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(32, 34)
+tooltip_text = "排序和显示选项"
+accessibility_name = "排序和显示选项"
+
+[node name="TopDivider" type="HSeparator" parent="PickerPanel/Stack"]
+
+
+[node name="Body" type="HBoxContainer" parent="PickerPanel/Stack"]
+size_flags_vertical = 3
+theme_override_constants/separation = 12
+
+[node name="Sidebar" type="VBoxContainer" parent="PickerPanel/Stack/Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(142, 0)
+theme_override_constants/separation = 5
+
+[node name="PlacesTitle" type="Label" parent="PickerPanel/Stack/Body/Sidebar"]
+theme_override_colors/font_color = Color(0.63, 0.68, 0.75, 1)
+text = "常用位置"
+
+[node name="Places" type="ItemList" parent="PickerPanel/Stack/Body/Sidebar"]
+unique_name_in_owner = true
+size_flags_vertical = 3
+size_flags_stretch_ratio = 1.5
+text_overrun_behavior = 3
+theme_override_constants/v_separation = 6
+
+[node name="RecentSection" type="VBoxContainer" parent="PickerPanel/Stack/Body/Sidebar"]
+unique_name_in_owner = true
+size_flags_vertical = 3
+theme_override_constants/separation = 5
+
+[node name="RecentDivider" type="HSeparator" parent="PickerPanel/Stack/Body/Sidebar/RecentSection"]
+
+
+[node name="RecentsTitle" type="Label" parent="PickerPanel/Stack/Body/Sidebar/RecentSection"]
+theme_override_colors/font_color = Color(0.63, 0.68, 0.75, 1)
+text = "最近位置"
+
+[node name="Recents" type="ItemList" parent="PickerPanel/Stack/Body/Sidebar/RecentSection"]
+unique_name_in_owner = true
+size_flags_vertical = 3
+text_overrun_behavior = 3
+theme_override_constants/v_separation = 6
+
+[node name="Browser" type="VBoxContainer" parent="PickerPanel/Stack/Body"]
+size_flags_horizontal = 3
+theme_override_constants/separation = 5
+
+[node name="NameHeading" type="Label" parent="PickerPanel/Stack/Body/Browser"]
+theme_override_colors/font_color = Color(0.63, 0.68, 0.75, 1)
+text = "名称"
+
+[node name="Entries" type="ItemList" parent="PickerPanel/Stack/Body/Browser"]
+unique_name_in_owner = true
+size_flags_vertical = 3
+text_overrun_behavior = 3
+accessibility_name = "文件和文件夹"
+
+[node name="BottomDivider" type="HSeparator" parent="PickerPanel/Stack"]
+
+
+[node name="Footer" type="HBoxContainer" parent="PickerPanel/Stack"]
+theme_override_constants/separation = 8
+
+[node name="Filter" type="OptionButton" parent="PickerPanel/Stack/Footer"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(112, 34)
+tooltip_text = "文件类型筛选"
+
+[node name="Message" type="Label" parent="PickerPanel/Stack/Footer"]
+unique_name_in_owner = true
+size_flags_horizontal = 3
+text_overrun_behavior = 3
+
+[node name="Cancel" type="Button" parent="PickerPanel/Stack/Footer"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(68, 34)
+text = "取消"
+
+[node name="Confirm" type="Button" parent="PickerPanel/Stack/Footer"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 34)
+text = "打开文件"
+disabled = true

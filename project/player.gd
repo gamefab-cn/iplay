@@ -28,7 +28,7 @@ const SUBTITLE_MENU_MANAGE_ID := 999
 @onready var _picture: TextureRect = %Picture
 @onready var _position: HSlider = %Position
 @onready var _time: Label = %Time
-@onready var _files: FileDialog = %Files
+@onready var _files = %Files
 @onready var _private_files = %PrivateFiles
 @onready var _queue_panel: PanelContainer = %QueuePanel
 @onready var _queue_count: Label = %QueueCount
@@ -55,8 +55,6 @@ var _queue := Playlist.new()
 var _selected := 0
 var _home := ""
 var _adding := false
-var _picker_items: ItemList
-var _picker_order := PackedStringArray()
 var _private := false
 var _hwdec_enabled := true
 var _hwdec_fallback := false
@@ -96,6 +94,8 @@ var _applying_scale := false
 func _ready() -> void:
 	_icons = UiTheme.create_icons()
 	theme = UiTheme.build_theme(_icons)
+	_files.setup(theme, _icons)
+	_private_files.setup(theme, _icons)
 	_apply_icons()
 	UiTheme.populate_shortcut_hints(_shortcut_hints)
 
@@ -159,15 +159,8 @@ func _ready() -> void:
 	_frame_back.pressed.connect(func() -> void: _step_frame(false))
 	_frame_forward.pressed.connect(func() -> void: _step_frame(true))
 	_screenshot.pressed.connect(_take_screenshot)
-	_files.files_selected.connect(_receive_selection)
-	# FileDialog returns files in list order; keep the order they were selected.
-	for list: ItemList in _files.get_vbox().find_children("*", "ItemList", true, false):
-		if list.select_mode == ItemList.SELECT_MULTI:
-			_picker_items = list
-			list.multi_selected.connect(_track_file_selection.unbind(2))
-			list.item_selected.connect(_track_file_selection.unbind(1))
-			break
-	_private_files.file_chosen.connect(_open_private_file)
+	_files.files_selected.connect(_receive_files)
+	_private_files.files_selected.connect(func(paths: PackedStringArray) -> void: _open_private_file(paths[0]))
 	%Private.toggled.connect(_set_private)
 	%QueueToggle.toggled.connect(func(_open: bool) -> void: _update_fullscreen_controls())
 	_queue_list.item_selected.connect(_select_queue_item)
@@ -261,31 +254,7 @@ func _choose_file(append: bool = false) -> void:
 		_private_files.open(_home, available)
 	else:
 		_adding = append
-		_picker_order.clear()
-		_files.popup_centered(Vector2i(760, 480).min(available).max(Vector2i.ONE))
-
-
-func _track_file_selection() -> void:
-	var selected := PackedStringArray()
-	for index in _picker_items.get_selected_items():
-		selected.append(_files.current_dir.path_join(_picker_items.get_item_text(index)))
-	for path in _picker_order.duplicate():
-		if path not in selected:
-			_picker_order.remove_at(_picker_order.find(path))
-	for path in selected:
-		if path not in _picker_order:
-			_picker_order.append(path)
-
-
-func _receive_selection(files: PackedStringArray) -> void:
-	var ordered := PackedStringArray()
-	for path in _picker_order:
-		if path in files:
-			ordered.append(path)
-	for path in files:
-		if path not in ordered:
-			ordered.append(path)
-	_receive_files(ordered)
+		_files.open(_home, available, append)
 
 
 func _receive_files(files: PackedStringArray) -> void:
@@ -1124,12 +1093,15 @@ func _has_modal_dialog_open() -> bool:
 
 func _refresh_embedded_dialogs() -> void:
 	var available: Vector2i = DisplayScale.available_dialog_size(DisplayScale.logical_viewport_size(get_window()))
-	for dialog_node in [_files, _private_files, _subtitle_dialog]:
-		var dialog: Window = dialog_node as Window
-		if dialog != null and dialog.visible:
-			dialog.content_scale_factor = 1.0
-			if dialog.size.x > available.x or dialog.size.y > available.y:
-				dialog.size = dialog.size.min(available).max(Vector2i.ONE)
+	for picker in [_files, _private_files]:
+		if picker.visible:
+			picker.content_scale_factor = 1.0
+			picker.fit_to(available)
+	var dialog := _subtitle_dialog as Window
+	if dialog != null and dialog.visible:
+		dialog.content_scale_factor = 1.0
+		if dialog.size.x > available.x or dialog.size.y > available.y:
+			dialog.size = dialog.size.min(available).max(Vector2i.ONE)
 
 
 func _video_input(event: InputEvent) -> void:
