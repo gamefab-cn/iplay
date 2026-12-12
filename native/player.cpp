@@ -526,6 +526,12 @@ class IplayMedia : public RefCounted {
         return result;
     }
 
+    const char *hardware_decoder() const {
+        // CUDA can pass NVIDIA frames to OpenGL without a system-memory round trip.
+        // Other devices and unsupported files still have the copy-back path.
+        return use_opengl ? "nvdec,auto-copy" : "auto-copy";
+    }
+
     bool compute_render_size(int &out_w, int &out_h) const {
         double dw = number("video-out-params/dw");
         double dh = number("video-out-params/dh");
@@ -885,6 +891,9 @@ public:
         }
 
         hwdec_enabled = !silent;
+        if (hwdec_enabled && use_opengl) {
+            mpv_set_property_string_fn(player, "hwdec", hardware_decoder());
+        }
         decode_generation = 0;
         render_width = 0;
         render_height = 0;
@@ -988,7 +997,7 @@ public:
         if (!player) {
             return "播放内核未就绪。";
         }
-        const int code = mpv_set_property_string_fn(player, "hwdec", enabled ? "auto-copy" : "no");
+        const int code = mpv_set_property_string_fn(player, "hwdec", enabled ? hardware_decoder() : "no");
         if (code < 0) {
             return describe(code);
         }
@@ -1083,6 +1092,8 @@ public:
         state["video"] = has_video;
         state["hwdec_requested"] = hwdec_enabled;
         state["hwdec_active"] = hwdec_active ? hwdec_current : String();
+        state["renderer"] = use_opengl ? "OpenGL" : "软件渲染";
+        state["video_drops"] = has_video ? integer("frame-drop-count") : int64_t(0);
         state["hwdec_fallback"] = hwdec_fallback;
         state["hwdec_generation"] = static_cast<int64_t>(decode_generation);
         state["enhance_mode"] = enhance_mode;

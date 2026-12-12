@@ -434,6 +434,9 @@ func _update_decode_button() -> void:
 		_decode_mode.text = "" if compact else "软解"
 		_decode_mode.tooltip_text = "当前使用软件解码，点击切换为硬解"
 
+	if _state.get("video", false):
+		_decode_mode.tooltip_text += "\n%s · 渲染丢帧 %d" % [_state.get("renderer", ""), _state.get("video_drops", 0)]
+
 
 func _load_enhance_mode() -> String:
 	if not FileAccess.file_exists(ENHANCE_MODE_FILE):
@@ -840,6 +843,8 @@ func _process(delta: float) -> void:
 
 
 func _update_controls() -> void:
+	var previous_video: bool = _state.get("video", false)
+	var previous_drops: int = _state.get("video_drops", 0)
 	_state = _media.snapshot()
 	_update_video_tools()
 	var ready: bool = _state.get("loaded", false)
@@ -877,7 +882,7 @@ func _update_controls() -> void:
 	var hwdec_active: String = str(_state.get("hwdec_active", ""))
 	var hwdec_fallback: bool = bool(_state.get("hwdec_fallback", false))
 	var hwdec_generation: int = int(_state.get("hwdec_generation", 0))
-	if hwdec_active != _hwdec_active or hwdec_fallback != _hwdec_fallback:
+	if hwdec_active != _hwdec_active or hwdec_fallback != _hwdec_fallback or previous_video != _state.get("video", false) or previous_drops != _state.get("video_drops", 0):
 		_hwdec_active = hwdec_active
 		_hwdec_fallback = hwdec_fallback
 		_update_decode_button()

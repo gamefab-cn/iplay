@@ -10,7 +10,7 @@ repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 runtime="$repo/.build/windows-runtime"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
-mkdir -p "$repo/.build" "$work/ffmpeg" "$work/mpv" "$work/runtime/licenses/source"
+mkdir -p "$repo/.build" "$work/ffmpeg" "$work/mpv" "$work/nvcodec" "$work/runtime/licenses/source"
 stage="$work/runtime"
 sources="$stage/licenses/source"
 jobs="${IPL_BUILD_JOBS:-4}"
@@ -25,25 +25,39 @@ fetch ffmpeg-7.1.4.tar.xz 71f4aac3573ed9060489cb62526a6c7dda815ae10993789611acd7
     https://ffmpeg.org/releases/ffmpeg-7.1.4.tar.xz
 fetch mpv-0.40.0.tar.gz 10a0f4654f62140a6dd4d380dcf0bbdbdcf6e697556863dc499c296182f081a3 \
     https://codeload.github.com/mpv-player/mpv/tar.gz/refs/tags/v0.40.0
+fetch nv-codec-headers-12.2.72.0.tar.gz dbeaec433d93b850714760282f1d0992b1254fc3b5a6cb7d76fc1340a1e47563 \
+    https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n12.2.72.0
 tar -xJf "$sources/ffmpeg-7.1.4.tar.xz" -C "$work/ffmpeg" --strip-components=1
 tar -xzf "$sources/mpv-0.40.0.tar.gz" -C "$work/mpv" --strip-components=1
 
+tar -xzf "$sources/nv-codec-headers-12.2.72.0.tar.gz" -C "$work/nvcodec" --strip-components=1
+
 prefix="$work/ffmpeg-install"
+make -C "$work/nvcodec" install OS=Windows_NT PREFIX="$prefix"
+pkgconfig="$(cygpath -m "$prefix/lib/pkgconfig")"
 (
     cd "$work/ffmpeg"
-    ./configure --prefix="$(cygpath -m "$prefix")" \
+    PKG_CONFIG_PATH="$pkgconfig" ./configure --prefix="$(cygpath -m "$prefix")" \
         --disable-autodetect --disable-doc --disable-debug --disable-x86asm \
         --disable-programs --enable-ffmpeg --enable-shared --disable-static \
         --enable-w32threads --disable-pthreads --enable-d3d11va --enable-dxva2 \
+        --enable-ffnvcodec --enable-nvdec \
         --enable-network --enable-schannel \
         --disable-encoders --enable-encoder=mpeg4,pcm_s16le
+    for codec in H264 HEVC AV1; do
+        grep -Fxq "#define CONFIG_${codec}_NVDEC_HWACCEL 1" config_components.h || {
+            echo "FFmpeg did not enable ${codec} NVDEC." >&2
+            exit 1
+        }
+    done
     make -j "$jobs"
     make install
 )
-PKG_CONFIG_PATH="$(cygpath -m "$prefix/lib/pkgconfig")" \
+PKG_CONFIG_PATH="$pkgconfig" \
     meson setup "$work/mpv-build" "$work/mpv" --wrap-mode=nodownload --buildtype=release \
     -Dgpl=false -Dcplayer=false -Dlibmpv=true -Ddefault_library=shared \
     -Dauto_features=disabled -Dwin32-threads=enabled -Dd3d11=enabled \
+    -Dcuda-hwaccel=enabled -Dcuda-interop=enabled \
     -Dshaderc=enabled -Dspirv-cross=enabled -Dgl=enabled -Dgl-win32=enabled -Dwasapi=enabled
 meson compile -C "$work/mpv-build" --jobs "$jobs"
 mpv="$(find "$work/mpv-build" -maxdepth 1 -type f -iname '*mpv*.dll' -print -quit)"

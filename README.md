@@ -6,7 +6,9 @@
 
 从 [Windows x64 构建](https://github.com/gamefab-cn/iplay/actions/workflows/windows.yml) 的 Artifacts 下载 `iplay-windows-x64.zip`，完整解压后双击 `iplay.exe`。压缩包自带 libmpv、FFmpeg 和所需的 DLL，可离线播放本地媒体。可播放的格式取决于随包提供的解码器。
 
-iGodot 负责桌面界面，libmpv 负责解码和播放。支持 Windows 高分屏（DPI 缩放 125%–250% 等比例）自适应，自动按显示器缩放窗口尺寸、矢量图标与字体，并将窗口限制在屏幕可用工作区内；支持的显卡和编码格式会尝试硬件解码，失败时由 libmpv 自动回退到软件解码。视频渲染默认通过 `MPV_RENDER_API_TYPE_OPENGL` 与 iGodot OpenGL 3.3 渲染器直连（零拷贝 GPU 渲染，支持最高 3840×2160 4K 物理像素、GPU Deband、HDR→SDR `bt.2390` 动态色调映射与 `spline36`/`ewa_lanczossharp` 高质量缩放，无黑边自适应横屏与竖屏），无 GL 环境（如 `--headless` 测试）自动回退至软件渲染。
+iGodot 负责桌面界面，libmpv 负责解码和播放。支持 Windows 高分屏（DPI 缩放 125%–250% 等比例）自适应，自动按显示器缩放窗口尺寸、矢量图标与字体，并将窗口限制在屏幕可用工作区内；支持的显卡和编码格式会尝试硬件解码，失败时由 libmpv 自动回退到软件解码。视频渲染默认通过 `MPV_RENDER_API_TYPE_OPENGL` 与 iGodot OpenGL 3.3 渲染器直连（GPU 输出纹理直连，支持最高 3840×2160 4K 物理像素、GPU Deband、HDR→SDR `bt.2390` 动态色调映射与 `spline36`/`ewa_lanczossharp` 高质量缩放，无黑边自适应横屏与竖屏），无 GL 环境（如 `--headless` 测试）自动回退至软件渲染。
+
+Windows 上，OpenGL 渲染优先尝试 NVIDIA NVDEC，以避免将解码帧复制到系统内存。设备、驱动或视频格式不支持时，播放器继续尝试回拷式硬解和软件解码。播放时悬停解码按钮可查看后端、渲染方式和丢帧数。
 
 ## 视频控制
 
