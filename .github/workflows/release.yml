@@ -1,0 +1,111 @@
+name: Release Windows x64
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release 标签（例如 v0.1.0）"
+        required: true
+        type: string
+      run_id:
+        description: "已通过的 Windows x64 工作流 Run ID"
+        required: true
+        type: string
+      title:
+        description: "Release 标题（留空则默认 iplay <tag>）"
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "标记为预发布版本（Pre-release）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      RUN_ID: ${{ inputs.run_id }}
+      TITLE: ${{ inputs.title }}
+      PRERELEASE: ${{ inputs.prerelease }}
+    steps:
+      - name: Download Windows x64 artifacts from workflow run
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+
+          RUN_JSON=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}")
+          CONCLUSION=$(echo "$RUN_JSON" | jq -r '.conclusion')
+          HEAD_SHA=$(echo "$RUN_JSON" | jq -r '.head_sha')
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "Workflow run ${RUN_ID} did not succeed (conclusion=${CONCLUSION})." >&2
+            exit 1
+          fi
+          echo "HEAD_SHA=${HEAD_SHA}" >> "$GITHUB_ENV"
+
+          ARTIFACTS_JSON=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/artifacts")
+          for ASSET in "iplay-setup-windows-x64.exe" "iplay-windows-x64.zip"; do
+            ART_ID=$(echo "$ARTIFACTS_JSON" | jq -r --arg name "$ASSET" '.artifacts[] | select(.name == $name) | .id' | head -n 1)
+            if [ -z "$ART_ID" ] || [ "$ART_ID" = "null" ]; then
+              echo "Missing artifact ${ASSET} in run ${RUN_ID}." >&2
+              exit 1
+            fi
+            echo "Downloading ${ASSET} (artifact ${ART_ID})..."
+            gh api "repos/${REPO}/actions/artifacts/${ART_ID}/zip" > "release-assets/${ASSET}"
+          done
+
+          ls -lh release-assets/
+          (cd release-assets && sha256sum iplay-setup-windows-x64.exe iplay-windows-x64.zip) | tee release-assets/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        run: |
+          set -euo pipefail
+          RELEASE_TITLE="${TITLE:-iplay ${TAG}}"
+          SHA_SUMS=$(cat release-assets/SHA256SUMS.txt)
+
+          cat > release-notes.md <<EOF
+          ## ${RELEASE_TITLE}（Windows x64）
+
+          次世代极简本地影音播放器，基于 Direct3D 12 零拷贝渲染与内置 libmpv / FFmpeg。
+
+          ### 核心特性
+          - **8K HDR 丝滑硬解直出**：支持 Direct3D 12 零拷贝渲染与 NVDEC / D3D11VA / DXVA2 硬件解码（不兼容时自动回退软解），硬解/软解状态持久化。
+          - **RAVU 实时画质超分**：内置原画、清晰（AMD CAS）、影院、超分（RAVU-Lite-AR 2×）、护眼五档画质模式一键切换。
+          - **全离线 AI 实时翻译字幕**：支持多语种本地语音识别与翻译，模型默认优先从魔搭社区（ModelScope）高速下载并附带 SHA256 校验；支持自定义字幕配色、文字/背景透明度、字号及自由拖拽定位。
+          - **播放列表与断点续播**：重启后自动恢复普通模式播放列表、上次播放进度、循环/随机模式与文件选择器打开目录。
+          - **隐私无痕播放模式**：独立文件选择器，播放记录、列表、进度与打开位置严格不落盘。
+          - **Windows 安装包与便携版**：安装包支持默认每用户免 UAC 安装、右键「使用 iplay 播放」与常见音视频格式关联，覆盖升级保留已下载的离线模型。
+
+          ### 下载说明
+          - **\`iplay-setup-windows-x64.exe\`**（推荐）：Windows x64 安装程序
+          - **\`iplay-windows-x64.zip\`**：免安装便携压缩包
+
+          ### SHA256 校验
+          \`\`\`text
+          ${SHA_SUMS}
+          \`\`\`
+          EOF
+          sed -i 's/^          //' release-notes.md
+
+          EXTRA_ARGS=()
+          if [ "${PRERELEASE}" = "true" ]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+
+          gh release create "${TAG}" \
+            --repo "${REPO}" \
+            --target "${HEAD_SHA}" \
+            --title "${RELEASE_TITLE}" \
+            --notes-file release-notes.md \
+            "${EXTRA_ARGS[@]}" \
+            release-assets/iplay-setup-windows-x64.exe \
+            release-assets/iplay-windows-x64.zip
