@@ -197,11 +197,42 @@ func _ready() -> void:
 	if FileAccess.file_exists(PRIVATE_MODE_FLAG):
 		%Private.set_pressed_no_signal(true)
 		_set_private(true, false)
-	var arguments := OS.get_cmdline_user_args()
+	var arguments := _collect_startup_media_args()
 	if _private and not arguments.is_empty():
 		_open_private_file(arguments[0])
 	else:
 		_receive_files(arguments)
+
+
+func _collect_startup_media_args() -> PackedStringArray:
+	var user_args := OS.get_cmdline_user_args()
+	if not user_args.is_empty():
+		return user_args
+	var collected := PackedStringArray()
+	var skip_next := false
+	var flags_with_value := [
+		"--path", "--log-file", "--quit-after", "--main-pack", "--rendering-driver",
+		"--rendering-method", "--display-driver", "--audio-driver", "--position",
+		"--resolution", "--screen", "--script", "--scene", "--locale", "--user-data-dir",
+	]
+	for raw_arg in OS.get_cmdline_args():
+		var arg: String = str(raw_arg)
+		if skip_next:
+			skip_next = false
+			continue
+		if arg == "--":
+			break
+		if arg in flags_with_value:
+			skip_next = true
+			continue
+		if arg.begins_with("-"):
+			continue
+		var ext: String = arg.get_extension().to_lower()
+		if ext in ["pck", "tscn", "scn", "gd", "godot"]:
+			continue
+		if FileAccess.file_exists(arg):
+			collected.append(arg)
+	return collected
 
 
 func _exit_tree() -> void:

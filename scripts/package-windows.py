@@ -1,6 +1,7 @@
 """Export and verify the portable Windows x64 build with the official iGodot template."""
 import hashlib
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -16,6 +17,8 @@ AI_RUNTIME = BUILD / "ai-runtime"
 PROJECT = ROOT / "project"
 RUNTIME = BUILD / "windows-runtime"
 ARTIFACT = ROOT / "dist" / "iplay-windows-x64.zip"
+INSTALLER = ROOT / "dist" / "iplay-setup-windows-x64.exe"
+INSTALLER_SCRIPT = ROOT / "installer" / "iplay.iss"
 RELEASE = "https://github.com/gamefab-cn/igodot/releases/download/desktop-v4.7.2"
 ENGINE_SOURCE = "https://raw.githubusercontent.com/gamefab-cn/igodot/5d0c19ed47d96b8dbe1abe31b87b9ebc7d67b09d"
 EDITOR_ZIP = "iGodot_DesktopApp_desktop-v4.7.2_win64.zip"
@@ -209,6 +212,88 @@ def smoke_test(editor, template, package, work):
         raise RuntimeError("The playback assertions did not finish.")
 
 
+def read_app_version():
+    content = (PROJECT / "project.godot").read_text(encoding="utf-8")
+    match = re.search(r'^config/version="([^"]+)"', content, re.MULTILINE)
+    return match.group(1) if match else "0.1.0"
+
+
+def find_iscc():
+    found = shutil.which("ISCC") or shutil.which("iscc")
+    if found:
+        return Path(found)
+    for candidate in (
+        Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"),
+        Path(r"C:\Program Files\Inno Setup 6\ISCC.exe"),
+    ):
+        if candidate.is_file():
+            return candidate
+    raise RuntimeError("Inno Setup 6 (ISCC.exe) is required to build the Windows installer.")
+
+
+def build_and_verify_installer(package, work):
+    iscc = find_iscc()
+    version = read_app_version()
+    INSTALLER.parent.mkdir(parents=True, exist_ok=True)
+    if INSTALLER.is_file():
+        INSTALLER.unlink()
+    run(
+        [
+            iscc,
+            f"/DAppVersion={version}",
+            f"/DSourceDir={package}",
+            f"/DOutputDir={INSTALLER.parent}",
+            INSTALLER_SCRIPT,
+        ],
+        timeout=300,
+    )
+    if not INSTALLER.is_file() or INSTALLER.stat().st_size < 10 * 1024 * 1024:
+        raise RuntimeError(f"Expected Windows installer was not produced: {INSTALLER}")
+
+    # Verify silent per-user install, launch from installed location, and clean uninstall.
+    install_dir = work / "installed-iplay"
+    run(
+        [
+            INSTALLER,
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/CURRENTUSER",
+            f"/DIR={install_dir}",
+            "/TASKS=!desktopicon",
+        ],
+        timeout=180,
+    )
+    expected_files = (
+        "iplay.exe",
+        "iplay.pck",
+        "iplay_media.dll",
+        "D3D12Core.dll",
+        "mpv-2.dll",
+        "ffmpeg.exe",
+        "ai/whisper/whisper-server.exe",
+        "ai/llama/llama-server.exe",
+        "unins000.exe",
+    )
+    for rel in expected_files:
+        if not (install_dir / rel).is_file():
+            raise RuntimeError(f"Installed build is missing expected file: {rel}")
+
+    media = work / "播放测试.mp4"
+    run_player(install_dir / "iplay.exe", media, work / "installed-player.log", ["--quit-after", "60"])
+    run(
+        [
+            install_dir / "unins000.exe",
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+        ],
+        timeout=120,
+    )
+    if (install_dir / "iplay.exe").exists():
+        raise RuntimeError("Uninstaller did not remove iplay.exe.")
+
+
 def main():
     if sys.platform != "win32":
         raise SystemExit("Use Windows x64 to export and verify the player.")
@@ -248,7 +333,7 @@ def main():
                 verify_amd64(binary)
         smoke_test(editor, template, package, work)
         (package / "启动说明.txt").write_text(
-            "iplay · Windows 10 / 11 x64\n\n完整解压后双击 iplay.exe。"
+            "iplay · Windows 10 / 11 x64\n\n完整解压后双击 iplay.exe（或使用安装包一键安装）。"
             "点击“打开文件”，或将本地媒体文件拖入窗口。\n"
             "Ctrl+O 打开文件，空格播放或暂停，E 切换画质增强，T 开启实时离线翻译字幕。\n",
             encoding="utf-8-sig",
@@ -263,7 +348,9 @@ def main():
             if error is not None:
                 raise RuntimeError(f"Package verification failed: {error}")
         archive.replace(ARTIFACT)
+        build_and_verify_installer(package, work)
     print(ARTIFACT)
+    print(INSTALLER)
 
 
 if __name__ == "__main__":
