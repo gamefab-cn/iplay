@@ -150,3 +150,15 @@ func _refill_shuffle() -> void:
 		if not errors.has(id):
 			_remaining.append(id)
 	_remaining.shuffle()
+
+
+func ordered_paths() -> PackedStringArray:
+	var result := PackedStringArray()
+	for id in entries:
+		if paths.has(id):
+			result.append(paths[id])
+	return result
+
+
+func current_index() -> int:
+	return entries.find(current) if current != 0 else -1

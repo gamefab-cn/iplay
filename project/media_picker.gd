@@ -3,6 +3,7 @@ extends Window
 signal files_selected(paths: PackedStringArray)
 
 const UiTheme = preload("res://ui_theme.gd")
+const PICKER_STATE_PATH := "user://picker-state.json"
 const MEDIA_EXTENSIONS := ["mp4", "mkv", "mov", "avi", "webm", "ogv", "m4v", "ts", "mts", "m2ts", "mpg", "mpeg", "wmv", "flv", "3gp", "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "wma", "alac", "ape"]
 const LIME := Color("#DEFA96")
 const SIDEBAR_BREAKPOINT := 590
@@ -173,11 +174,62 @@ func _add_place(list: ItemList, label: String, directory: String) -> void:
 		list.select(index)
 
 
+func load_state(path: String = PICKER_STATE_PATH) -> void:
+	if private_mode or not FileAccess.file_exists(path):
+		return
+	var raw: String = FileAccess.get_file_as_string(path)
+	if raw.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(raw)
+	if not (parsed is Dictionary):
+		return
+	var data: Dictionary = parsed
+	var saved_dir: String = str(data.get("last_dir", ""))
+	if not saved_dir.is_empty() and DirAccess.dir_exists_absolute(saved_dir):
+		current_dir = saved_dir
+	_recent.clear()
+	var saved_recent: Variant = data.get("recent", [])
+	if saved_recent is Array:
+		for item in saved_recent:
+			var dir_path: String = str(item)
+			if not dir_path.is_empty() and DirAccess.dir_exists_absolute(dir_path) and dir_path not in _recent:
+				_recent.append(dir_path)
+				if _recent.size() >= 6:
+					break
+	_favorites.clear()
+	var saved_favorites: Variant = data.get("favorites", [])
+	if saved_favorites is Array:
+		for item in saved_favorites:
+			var dir_path: String = str(item)
+			if not dir_path.is_empty() and DirAccess.dir_exists_absolute(dir_path) and dir_path not in _favorites:
+				_favorites.append(dir_path)
+
+
+func save_state(path: String = PICKER_STATE_PATH) -> bool:
+	if private_mode:
+		return false
+	var payload := {
+		"last_dir": current_dir,
+		"recent": Array(_recent),
+		"favorites": Array(_favorites),
+	}
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_string(JSON.stringify(payload, "\t"))
+	f.close()
+	return true
+
+
 func _toggle_favorite() -> void:
+	if private_mode:
+		return
 	if current_dir in _favorites:
 		_favorites.remove_at(_favorites.find(current_dir))
 	else:
 		_favorites.append(current_dir)
+	if DisplayServer.get_name() != "headless":
+		save_state()
 	_refresh_places()
 
 
@@ -297,10 +349,13 @@ func _accept(paths: PackedStringArray) -> void:
 			return
 	if not private_mode:
 		var directory := paths[0].get_base_dir()
+		current_dir = directory
 		if directory in _recent:
 			_recent.remove_at(_recent.find(directory))
 		_recent.insert(0, directory)
 		_recent.resize(mini(_recent.size(), 6))
+		if DisplayServer.get_name() != "headless":
+			save_state()
 	hide()
 	files_selected.emit(paths)
 

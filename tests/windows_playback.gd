@@ -354,21 +354,70 @@ func _check_queue(app: Control, media: Object) -> bool:
 	if queue.entries != entries or files.current_dir != normal_directory or files.recent_directories() != recent:
 		return _fail_check("Private playback changed the playlist or normal picker history.")
 
+	var tmp_playback: String = OS.get_user_data_dir().path_join("test_playback_state_%d.json" % OS.get_process_id())
+	var tmp_picker: String = OS.get_user_data_dir().path_join("test_picker_state_%d.json" % OS.get_process_id())
+	if bool(private_picker.call("save_state", tmp_picker)) or FileAccess.file_exists(tmp_picker):
+		DirAccess.remove_absolute(tmp_picker)
+		return _fail_check("Private picker must refuse to persist directory state.")
+	if not bool(app.call("_save_playback_state", tmp_playback)):
+		return _fail_check("Failed to save playback state while in privacy mode.")
+	var saved_during_private: String = FileAccess.get_file_as_string(tmp_playback)
+	if (private_file in saved_during_private) or (private_folder in saved_during_private):
+		DirAccess.remove_absolute(tmp_playback)
+		return _fail_check("Playback state leaked private media path during privacy session.")
+
 	open.pressed.emit()
 	var private_location: LineEdit = private_picker.get_node("%Location")
 	var home := DirAccess.open(app.get("_home"))
 	if private_location.text != home.get_current_dir():
+		DirAccess.remove_absolute(tmp_playback)
 		return _fail_check("The private picker retained the previous directory.")
 	private_picker.hide()
 	privacy.button_pressed = false
 	if media.snapshot().loaded or app.get("_path") != "" or queue.entries != entries or app.get("_selected") != selection:
+		DirAccess.remove_absolute(tmp_playback)
 		return _fail_check("Leaving privacy mode did not restore the stopped regular queue.")
 	app.call("_toggle_play")
 	if not await _wait_for_file(app, media, original):
+		DirAccess.remove_absolute(tmp_playback)
 		return _fail_check("The original file did not resume on request.")
 	await get_tree().create_timer(0.25).timeout
 	if media.snapshot().position < 1.0:
+		DirAccess.remove_absolute(tmp_playback)
 		return _fail_check("The regular playback position was lost during the private session.")
+
+	# Verify regular picker directory persistence & reload.
+	if not bool(files.call("save_state", tmp_picker)):
+		DirAccess.remove_absolute(tmp_playback)
+		return _fail_check("Normal picker failed to save directory state.")
+	files.current_dir = app.get("_home")
+	files.call("load_state", tmp_picker)
+	DirAccess.remove_absolute(tmp_picker)
+	if files.current_dir != normal_directory:
+		DirAccess.remove_absolute(tmp_playback)
+		return _fail_check("Normal picker did not restore last_dir from persisted state.")
+
+	# Verify regular playlist & position persistence across simulated restart.
+	if not bool(app.call("_save_playback_state", tmp_playback)):
+		DirAccess.remove_absolute(tmp_playback)
+		return _fail_check("Failed to save regular playback state.")
+	app.call("_stop_media")
+	queue.replace(PackedStringArray())
+	app.call("_set_shuffle", false)
+	if not bool(app.call("_load_playback_state", tmp_playback)):
+		DirAccess.remove_absolute(tmp_playback)
+		return _fail_check("Failed to load regular playback state.")
+	DirAccess.remove_absolute(tmp_playback)
+	var restored_paths: PackedStringArray = queue.ordered_paths()
+	if restored_paths != PackedStringArray([original, next]) or not bool(queue.shuffled) \
+			or app.get("_path") != "" or float(app.get("_regular_resume_position")) < 1.0:
+		return _fail_check("Restored playback state mismatch: paths=%s shuffled=%s pos=%s" % [str(restored_paths), str(queue.shuffled), str(app.get("_regular_resume_position"))])
+	app.call("_toggle_play")
+	if not await _wait_for_file(app, media, original):
+		return _fail_check("Restored playlist did not start on play request.")
+	await get_tree().create_timer(0.25).timeout
+	if float(media.snapshot().position) < 1.0:
+		return _fail_check("Restored playback did not seek to persisted resume position.")
 	return true
 
 

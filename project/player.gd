@@ -11,6 +11,8 @@ const SubtitleStyleDialog = preload("res://subtitle_style_dialog.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
 const SOFTWARE_DECODE_FLAG := "user://software-decode"
 const ENHANCE_MODE_FILE := "user://enhance-mode"
+const PLAYBACK_STATE_PATH := "user://playback-state.json"
+const PLAYBACK_STATE_SAVE_INTERVAL := 5.0
 const ENHANCE_MODES := ["off", "clear", "cinema", "super", "soft"]
 const AUDIO_EXTENSIONS := ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"]
 const VIDEO_CLICK_DELAY := 0.25
@@ -93,6 +95,7 @@ var _rd_texture_size := Vector2i.ZERO
 var _path := ""
 var _state: Dictionary = {}
 var _poll_elapsed := 0.0
+var _state_save_elapsed := 0.0
 var _dragging := false
 var _space_down := false
 var _frame_stepping := false
@@ -176,6 +179,8 @@ func _ready() -> void:
 	if _home.is_empty() or not DirAccess.dir_exists_absolute(_home):
 		_home = OS.get_user_data_dir()
 	_files.current_dir = _home
+	if not headless:
+		_files.load_state()
 	_open_button.pressed.connect(_choose_file)
 	_play_button.pressed.connect(_toggle_play)
 	_frame_back.pressed.connect(func() -> void: _step_frame(false))
@@ -184,7 +189,10 @@ func _ready() -> void:
 	_files.files_selected.connect(_receive_files)
 	_private_files.files_selected.connect(func(paths: PackedStringArray) -> void: _open_private_file(paths[0]))
 	%Private.toggled.connect(_set_private)
-	%QueueToggle.toggled.connect(func(_open: bool) -> void: _update_fullscreen_controls())
+	%QueueToggle.toggled.connect(func(_open: bool) -> void:
+		_update_fullscreen_controls()
+		_save_playback_state()
+	)
 	_queue_list.item_selected.connect(_select_queue_item)
 	_queue_list.item_activated.connect(func(index: int) -> void: _play_selected(_queue.entries[index]))
 	_queue_list.reorder_requested.connect(_reorder_queue)
@@ -203,6 +211,8 @@ func _ready() -> void:
 	_position.drag_started.connect(func() -> void: _dragging = true)
 	_position.drag_ended.connect(_seek_after_drag)
 	_position.value_changed.connect(_seek_with_keyboard)
+	if not headless:
+		_load_playback_state()
 	if FileAccess.file_exists(PRIVATE_MODE_FLAG):
 		%Private.set_pressed_no_signal(true)
 		_set_private(true, false)
@@ -245,6 +255,8 @@ func _collect_startup_media_args() -> PackedStringArray:
 
 
 func _exit_tree() -> void:
+	if _media != null:
+		_save_playback_state()
 	OS.low_processor_usage_mode = true
 	if _live_subtitles != null:
 		_live_subtitles.shutdown()
@@ -332,6 +344,7 @@ func _receive_files(files: PackedStringArray) -> void:
 	if _adding and not _queue.entries.is_empty():
 		_queue.append(files)
 		_refresh_queue()
+		_save_playback_state()
 		return
 
 	_queue.replace(files)
@@ -423,10 +436,10 @@ func _stop_media() -> void:
 
 
 func _set_private(enabled: bool, persist: bool = true) -> void:
-	if enabled and not _path.is_empty():
+	if enabled and not _private and not _path.is_empty():
 		var regular_state: Dictionary = _media.snapshot()
 		_regular_resume_id = _queue.current if regular_state.get("loaded", false) else 0
-		_regular_resume_position = regular_state.get("position", 0.0)
+		_regular_resume_position = float(regular_state.get("position", 0.0))
 	_private = enabled
 	_viewport.theme_type_variation = &"VideoViewportPrivate" if enabled else &"VideoViewport"
 	_position.theme_type_variation = &"PrivacySlider" if enabled else &""
@@ -436,6 +449,8 @@ func _set_private(enabled: bool, persist: bool = true) -> void:
 	_update_fullscreen_controls()
 	_stop_media()
 	_refresh_queue()
+	if enabled and persist:
+		_save_playback_state()
 	if persist and not _save_private_mode(enabled):
 		_set_stage_status("无法保存隐私模式设置，本次切换仅在当前会话生效", true)
 
@@ -453,6 +468,97 @@ func _save_flag(flag_path: String, enabled: bool) -> bool:
 		flag.close()
 		return true
 	return not FileAccess.file_exists(flag_path) or DirAccess.remove_absolute(flag_path) == OK
+
+
+func _save_playback_state(path: String = PLAYBACK_STATE_PATH) -> bool:
+	if path == PLAYBACK_STATE_PATH and DisplayServer.get_name() == "headless":
+		return false
+	var items: PackedStringArray = _queue.ordered_paths()
+	var current_idx: int = _queue.current_index()
+	var position: float = 0.0
+	if _private:
+		if _regular_resume_id != 0 and _queue.entries.has(_regular_resume_id):
+			current_idx = _queue.entries.find(_regular_resume_id)
+			position = maxf(_regular_resume_position, 0.0)
+	elif _path.is_empty():
+		if _regular_resume_id != 0 and _queue.entries.has(_regular_resume_id):
+			current_idx = _queue.entries.find(_regular_resume_id)
+			position = maxf(_regular_resume_position, 0.0)
+	elif _media != null:
+		var snap: Dictionary = _media.snapshot()
+		if bool(snap.get("loaded", false)) and not bool(snap.get("finished", false)):
+			position = maxf(float(snap.get("position", 0.0)), 0.0)
+		elif _pending_resume > 0.0:
+			position = _pending_resume
+	var payload: Dictionary = {
+		"entries": Array(items),
+		"current_index": current_idx,
+		"position": position,
+		"repeat": int(_queue.repeat),
+		"shuffled": bool(_queue.shuffled),
+		"queue_open": bool(%QueueToggle.button_pressed),
+	}
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_string(JSON.stringify(payload, "\t"))
+	file.close()
+	return true
+
+
+func _load_playback_state(path: String = PLAYBACK_STATE_PATH) -> bool:
+	if not FileAccess.file_exists(path):
+		return false
+	var raw: String = FileAccess.get_file_as_string(path)
+	if raw.is_empty():
+		return false
+	var parsed: Variant = JSON.parse_string(raw)
+	if not (parsed is Dictionary):
+		return false
+	var data: Dictionary = parsed
+	var repeat_mode: int = clampi(int(data.get("repeat", 0)), 0, 2)
+	_queue.repeat = repeat_mode as Playlist.RepeatMode
+	_repeat.select(repeat_mode)
+
+	var shuffled_mode: bool = bool(data.get("shuffled", false))
+	_shuffle.set_pressed_no_signal(shuffled_mode)
+
+	var queue_open: bool = bool(data.get("queue_open", false))
+	%QueueToggle.set_pressed_no_signal(queue_open)
+	_update_fullscreen_controls()
+
+	var saved_entries: Variant = data.get("entries", [])
+	var saved_index: int = int(data.get("current_index", -1))
+	var valid_paths := PackedStringArray()
+	var mapped_index: int = -1
+	if saved_entries is Array:
+		var entries_arr: Array = saved_entries
+		for i in range(entries_arr.size()):
+			var entry_path: String = str(entries_arr[i])
+			if not entry_path.is_empty() and FileAccess.file_exists(entry_path):
+				if i == saved_index:
+					mapped_index = valid_paths.size()
+				valid_paths.append(entry_path)
+
+	_queue.replace(valid_paths)
+	_queue.set_shuffle(shuffled_mode)
+	if valid_paths.is_empty():
+		_selected = 0
+		_regular_resume_id = 0
+		_regular_resume_position = 0.0
+	elif mapped_index >= 0 and mapped_index < _queue.entries.size():
+		var active_id: int = _queue.entries[mapped_index]
+		_queue.activate(active_id)
+		_selected = active_id
+		_regular_resume_id = active_id
+		_regular_resume_position = maxf(float(data.get("position", 0.0)), 0.0)
+	else:
+		_selected = _queue.entries[0]
+		_regular_resume_id = 0
+		_regular_resume_position = 0.0
+	_refresh_queue()
+	_update_controls()
+	return true
 
 
 func _set_hardware_decoding(enabled: bool, persist: bool = true) -> void:
@@ -924,6 +1030,7 @@ func _play_selected(id: int, automatic: bool = false) -> void:
 	_queue.activate(id)
 	_start_media(_queue.paths[id], automatic)
 	_refresh_queue()
+	_save_playback_state()
 
 
 func _step_queue(direction: int, automatic: bool = false) -> bool:
@@ -933,6 +1040,7 @@ func _step_queue(direction: int, automatic: bool = false) -> bool:
 	if id:
 		_start_media(_queue.paths[id], automatic)
 		_refresh_queue()
+		_save_playback_state()
 	return id != 0
 
 
@@ -946,6 +1054,7 @@ func _reorder_queue(id: int, target: int, after: bool) -> void:
 		return
 	_queue.move(id, target, after)
 	_refresh_queue()
+	_save_playback_state()
 
 
 func _remove_selected() -> void:
@@ -961,16 +1070,19 @@ func _remove_selected() -> void:
 		else:
 			_stop_media()
 	_refresh_queue()
+	_save_playback_state()
 
 
 func _set_repeat(mode: int) -> void:
 	_queue.repeat = mode as Playlist.RepeatMode
 	_update_queue_buttons()
+	_save_playback_state()
 
 
 func _set_shuffle(enabled: bool) -> void:
 	_queue.set_shuffle(enabled)
 	_update_queue_buttons()
+	_save_playback_state()
 
 
 func _refresh_queue() -> void:
@@ -1018,6 +1130,8 @@ func _toggle_play() -> void:
 	if _state.get("loaded", false):
 		_frame_stepping = false
 		_media.toggle_pause()
+		if not _private:
+			_save_playback_state()
 	elif _state.get("finished", false) and not _path.is_empty():
 		_start_media(_path)
 	elif not _private and _path.is_empty():
@@ -1033,6 +1147,8 @@ func _seek_after_drag(changed: bool) -> void:
 func _seek_with_keyboard(seconds: float) -> void:
 	if not _dragging and _state.get("seekable", false):
 		_media.seek(seconds)
+		if not _private:
+			_save_playback_state()
 
 
 func _render_d3d12_on_render_thread(media_ref: Object, width: int, height: int) -> void:
@@ -1074,6 +1190,13 @@ func _process(delta: float) -> void:
 	if _poll_elapsed >= 0.10:
 		_poll_elapsed = 0.0
 		_update_controls()
+	if not _private and not _path.is_empty() and bool(_state.get("loaded", false)) and not bool(_state.get("paused", true)):
+		_state_save_elapsed += delta
+		if _state_save_elapsed >= PLAYBACK_STATE_SAVE_INTERVAL:
+			_state_save_elapsed = 0.0
+			_save_playback_state()
+	else:
+		_state_save_elapsed = 0.0
 	if _state.get("video", false):
 		if bool(_media.is_d3d12()):
 			var target: Vector2i = _media.prepare_gl_frame()
