@@ -145,13 +145,18 @@ mouse_filter = 2
 theme_type_variation = &"NoticePill"
 horizontal_alignment = 1
 
-[node name="SubtitleCaption" type="Label" parent="Margin/Layout/Content/Viewport/ViewportOverlays"]
+[node name="SubtitleLayer" type="Control" parent="Margin/Layout/Content/Viewport"]
+unique_name_in_owner = true
+clip_contents = true
+layout_mode = 2
+mouse_filter = 2
+
+[node name="SubtitleCaption" type="Label" parent="Margin/Layout/Content/Viewport/SubtitleLayer"]
 unique_name_in_owner = true
 visible = false
-layout_mode = 2
-size_flags_horizontal = 4
-size_flags_vertical = 8
-mouse_filter = 2
+layout_mode = 0
+mouse_filter = 0
+mouse_default_cursor_shape = 13
 theme_type_variation = &"SubtitlePill"
 horizontal_alignment = 1
 autowrap_mode = 2

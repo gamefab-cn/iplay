@@ -22,6 +22,26 @@ const TRANSLATOR_URLS := [
 	"https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
 ]
 
+const DEFAULT_TEXT_COLOR := "#F8FAFC"
+const DEFAULT_TEXT_ALPHA := 1.0
+const MIN_TEXT_ALPHA := 0.25
+const DEFAULT_BG_ALPHA := 0.80
+const DEFAULT_FONT_SIZE := 17
+const MIN_FONT_SIZE := 14
+const MAX_FONT_SIZE := 32
+const DEFAULT_POS_X := 0.50
+const DEFAULT_POS_Y := 0.90
+const CAPTION_MARGIN := 12.0
+const CENTER_SNAP_THRESHOLD := 0.02
+
+const COLOR_PRESETS := [
+	{"label": "纯白", "hex": "#F8FAFC"},
+	{"label": "暖黄", "hex": "#FDE047"},
+	{"label": "冰蓝", "hex": "#38BDF8"},
+	{"label": "浅绿", "hex": "#4ADE80"},
+	{"label": "柔粉", "hex": "#F9A8D4"},
+]
+
 const TARGET_LANGUAGES := [
 	{"code": "off", "label": "关闭实时字幕", "short": "字幕", "english": "", "whisper_matches": []},
 	{"code": "zh-CN", "label": "简体中文", "short": "字幕·中", "english": "Simplified Chinese", "whisper_matches": ["chinese", "zh"]},
@@ -149,11 +169,91 @@ static func _find_first_model_in_dir(dir_path: String, suffix: String, min_bytes
 	return ""
 
 
+static func normalize_color_hex(raw: String) -> String:
+	var cleaned: String = raw.strip_edges()
+	if not cleaned.is_empty() and Color.html_is_valid(cleaned):
+		var c := Color.html(cleaned)
+		return "#" + c.to_html(false).to_upper()
+	return DEFAULT_TEXT_COLOR
+
+
+static func default_style() -> Dictionary:
+	return {
+		"text_color": DEFAULT_TEXT_COLOR,
+		"text_alpha": DEFAULT_TEXT_ALPHA,
+		"bg_alpha": DEFAULT_BG_ALPHA,
+		"font_size": DEFAULT_FONT_SIZE,
+		"pos_x": DEFAULT_POS_X,
+		"pos_y": DEFAULT_POS_Y,
+	}
+
+
+static func normalize_style(config: Dictionary) -> Dictionary:
+	var raw_text_alpha: float = float(config.get("text_alpha", DEFAULT_TEXT_ALPHA))
+	if not is_finite(raw_text_alpha):
+		raw_text_alpha = DEFAULT_TEXT_ALPHA
+	var raw_bg_alpha: float = float(config.get("bg_alpha", DEFAULT_BG_ALPHA))
+	if not is_finite(raw_bg_alpha):
+		raw_bg_alpha = DEFAULT_BG_ALPHA
+	var raw_font_size: int = int(round(float(config.get("font_size", DEFAULT_FONT_SIZE))))
+	var raw_pos_x: float = float(config.get("pos_x", DEFAULT_POS_X))
+	if not is_finite(raw_pos_x):
+		raw_pos_x = DEFAULT_POS_X
+	var raw_pos_y: float = float(config.get("pos_y", DEFAULT_POS_Y))
+	if not is_finite(raw_pos_y):
+		raw_pos_y = DEFAULT_POS_Y
+	return {
+		"text_color": normalize_color_hex(str(config.get("text_color", DEFAULT_TEXT_COLOR))),
+		"text_alpha": clampf(snappedf(raw_text_alpha, 0.01), MIN_TEXT_ALPHA, 1.0),
+		"bg_alpha": clampf(snappedf(raw_bg_alpha, 0.01), 0.0, 1.0),
+		"font_size": clampi(raw_font_size, MIN_FONT_SIZE, MAX_FONT_SIZE),
+		"pos_x": clampf(snappedf(raw_pos_x, 0.001), 0.0, 1.0),
+		"pos_y": clampf(snappedf(raw_pos_y, 0.001), 0.0, 1.0),
+	}
+
+
+static func compute_caption_top_left(layer_size: Vector2, caption_size: Vector2, pos_x: float, pos_y: float) -> Vector2:
+	if layer_size.x <= 0.0 or layer_size.y <= 0.0:
+		return Vector2(CAPTION_MARGIN, CAPTION_MARGIN)
+	var min_x: float = CAPTION_MARGIN
+	var min_y: float = CAPTION_MARGIN
+	var max_x: float = maxf(min_x, layer_size.x - caption_size.x - CAPTION_MARGIN)
+	var max_y: float = maxf(min_y, layer_size.y - caption_size.y - CAPTION_MARGIN)
+	var center_x: float = clampf(pos_x, 0.0, 1.0) * layer_size.x
+	var center_y: float = clampf(pos_y, 0.0, 1.0) * layer_size.y
+	return Vector2(
+		clampf(center_x - caption_size.x * 0.5, min_x, max_x),
+		clampf(center_y - caption_size.y * 0.5, min_y, max_y)
+	)
+
+
+static func compute_normalized_pos(layer_size: Vector2, caption_size: Vector2, top_left: Vector2, snap_center: bool = true) -> Vector2:
+	if layer_size.x <= 0.0 or layer_size.y <= 0.0:
+		return Vector2(DEFAULT_POS_X, DEFAULT_POS_Y)
+	var min_x: float = CAPTION_MARGIN
+	var min_y: float = CAPTION_MARGIN
+	var max_x: float = maxf(min_x, layer_size.x - caption_size.x - CAPTION_MARGIN)
+	var max_y: float = maxf(min_y, layer_size.y - caption_size.y - CAPTION_MARGIN)
+	var clamped_x: float = clampf(top_left.x, min_x, max_x)
+	var clamped_y: float = clampf(top_left.y, min_y, max_y)
+	var norm_x: float = clampf((clamped_x + caption_size.x * 0.5) / layer_size.x, 0.0, 1.0)
+	var norm_y: float = clampf((clamped_y + caption_size.y * 0.5) / layer_size.y, 0.0, 1.0)
+	if snap_center and absf(norm_x - 0.5) <= CENTER_SNAP_THRESHOLD:
+		norm_x = 0.5
+	return Vector2(snappedf(norm_x, 0.001), snappedf(norm_y, 0.001))
+
+
 static func load_config(path: String = CONFIG_PATH) -> Dictionary:
 	var defaults := {
 		"target_lang": "off",
 		"whisper_model": "",
 		"translator_model": "",
+		"text_color": DEFAULT_TEXT_COLOR,
+		"text_alpha": DEFAULT_TEXT_ALPHA,
+		"bg_alpha": DEFAULT_BG_ALPHA,
+		"font_size": DEFAULT_FONT_SIZE,
+		"pos_x": DEFAULT_POS_X,
+		"pos_y": DEFAULT_POS_Y,
 	}
 	if not FileAccess.file_exists(path):
 		return defaults
@@ -168,15 +268,25 @@ static func load_config(path: String = CONFIG_PATH) -> Dictionary:
 	defaults["target_lang"] = lang if is_valid_language(lang) else "off"
 	defaults["whisper_model"] = str(data.get("whisper_model", ""))
 	defaults["translator_model"] = str(data.get("translator_model", ""))
+	var style: Dictionary = normalize_style(data)
+	for key in style.keys():
+		defaults[key] = style[key]
 	return defaults
 
 
 static func save_config(config: Dictionary, path: String = CONFIG_PATH) -> bool:
 	var lang: String = str(config.get("target_lang", "off"))
+	var style: Dictionary = normalize_style(config)
 	var payload := {
 		"target_lang": lang if is_valid_language(lang) else "off",
 		"whisper_model": str(config.get("whisper_model", "")),
 		"translator_model": str(config.get("translator_model", "")),
+		"text_color": style["text_color"],
+		"text_alpha": style["text_alpha"],
+		"bg_alpha": style["bg_alpha"],
+		"font_size": style["font_size"],
+		"pos_x": style["pos_x"],
+		"pos_y": style["pos_y"],
 	}
 	var f := FileAccess.open(path, FileAccess.WRITE)
 	if f == null:

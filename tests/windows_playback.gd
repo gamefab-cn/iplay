@@ -473,12 +473,50 @@ func _check_live_subtitles(app: Control, media: Object) -> bool:
 		return _fail_check("SubtitleModels detected language matching failed.")
 
 	var tmp_cfg: String = OS.get_user_data_dir().path_join("test_subtitle_cfg_%d.json" % OS.get_process_id())
-	if not SubtitleModels.save_config({"target_lang": "ja", "whisper_model": "", "translator_model": ""}, tmp_cfg):
+	if not SubtitleModels.save_config({
+		"target_lang": "ja",
+		"whisper_model": "",
+		"translator_model": "",
+		"text_color": "#fde047",
+		"text_alpha": 0.75,
+		"bg_alpha": 0.0,
+		"font_size": 24,
+		"pos_x": 0.25,
+		"pos_y": 0.20,
+	}, tmp_cfg):
 		return _fail_check("Failed to save subtitle config.")
 	var reloaded: Dictionary = SubtitleModels.load_config(tmp_cfg)
 	DirAccess.remove_absolute(tmp_cfg)
-	if str(reloaded.get("target_lang", "")) != "ja":
+	if str(reloaded.get("target_lang", "")) != "ja" \
+			or str(reloaded.get("text_color", "")) != "#FDE047" \
+			or not is_equal_approx(float(reloaded.get("text_alpha", 0.0)), 0.75) \
+			or not is_equal_approx(float(reloaded.get("bg_alpha", 1.0)), 0.0) \
+			or int(reloaded.get("font_size", 0)) != 24 \
+			or not is_equal_approx(float(reloaded.get("pos_x", 0.0)), 0.25) \
+			or not is_equal_approx(float(reloaded.get("pos_y", 0.0)), 0.20):
 		return _fail_check("Subtitle config persistence mismatch: " + str(reloaded))
+
+	# Subtitle style clamping & normalized drag coordinate math.
+	var clamped_style: Dictionary = SubtitleModels.normalize_style({
+		"text_color": "not-a-color",
+		"text_alpha": 0.02,
+		"bg_alpha": 2.5,
+		"font_size": 99,
+		"pos_x": -1.0,
+		"pos_y": 2.0,
+	})
+	if str(clamped_style["text_color"]) != SubtitleModels.DEFAULT_TEXT_COLOR \
+			or not is_equal_approx(float(clamped_style["text_alpha"]), SubtitleModels.MIN_TEXT_ALPHA) \
+			or not is_equal_approx(float(clamped_style["bg_alpha"]), 1.0) \
+			or int(clamped_style["font_size"]) != SubtitleModels.MAX_FONT_SIZE:
+		return _fail_check("Subtitle style normalization bounds failed: " + str(clamped_style))
+
+	var top_left: Vector2 = SubtitleModels.compute_caption_top_left(Vector2(1000.0, 600.0), Vector2(300.0, 40.0), 0.5, 0.9)
+	if absf(top_left.x - 350.0) > 1.0 or absf(top_left.y - 520.0) > 1.0:
+		return _fail_check("Subtitle caption top-left layout mismatch: " + str(top_left))
+	var snapped_center: Vector2 = SubtitleModels.compute_normalized_pos(Vector2(1000.0, 600.0), Vector2(300.0, 40.0), Vector2(358.0, 100.0), true)
+	if not is_equal_approx(snapped_center.x, 0.5):
+		return _fail_check("Subtitle horizontal center snap failed: " + str(snapped_center))
 
 	# Silence detection: all-zero PCM should be silent; loud PCM should not be silent.
 	var silent_wav := PackedByteArray()

@@ -7,13 +7,16 @@ const VideoShaders = preload("res://video_shaders.gd")
 const SubtitleModels = preload("res://subtitle_models.gd")
 const LiveSubtitles = preload("res://live_subtitles.gd")
 const SubtitleDialog = preload("res://subtitle_dialog.gd")
+const SubtitleStyleDialog = preload("res://subtitle_style_dialog.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
 const SOFTWARE_DECODE_FLAG := "user://software-decode"
 const ENHANCE_MODE_FILE := "user://enhance-mode"
 const ENHANCE_MODES := ["off", "clear", "cinema", "super", "soft"]
 const AUDIO_EXTENSIONS := ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"]
 const VIDEO_CLICK_DELAY := 0.25
+const SUBTITLE_MENU_STYLE_ID := 998
 const SUBTITLE_MENU_MANAGE_ID := 999
+const SUBTITLE_PREVIEW_SAMPLE := "示例字幕 · 按住可拖动到任意位置"
 
 @onready var _margin: MarginContainer = %Margin
 @onready var _viewport: PanelContainer = %Viewport
@@ -48,6 +51,7 @@ const SUBTITLE_MENU_MANAGE_ID := 999
 @onready var _enhance: Button = %Enhance
 @onready var _subtitle_button: Button = %Subtitle
 @onready var _notice: Label = %Notice
+@onready var _subtitle_layer: Control = %SubtitleLayer
 @onready var _subtitle_caption: Label = %SubtitleCaption
 
 var _icons: Dictionary = {}
@@ -69,6 +73,11 @@ var _pending_subtitle_lang := ""
 var _live_subtitles: Node
 var _subtitle_menu: PopupMenu
 var _subtitle_dialog: AcceptDialog
+var _subtitle_style_dialog: AcceptDialog
+var _subtitle_style_box: StyleBoxFlat
+var _subtitle_previewing := false
+var _subtitle_dragging := false
+var _subtitle_drag_offset := Vector2.ZERO
 var _open_error := ""
 var _advanced_automatically := false
 var _handled_end := false
@@ -593,8 +602,19 @@ func _setup_subtitles(headless: bool) -> void:
 	_subtitle_dialog.models_updated.connect(_on_subtitle_models_updated)
 	add_child(_subtitle_dialog)
 
+	_subtitle_style_dialog = SubtitleStyleDialog.new()
+	_subtitle_style_dialog.style_changed.connect(_on_subtitle_style_changed)
+	_subtitle_style_dialog.style_committed.connect(_on_subtitle_style_committed)
+	_subtitle_style_dialog.dialog_closed.connect(_on_subtitle_style_dialog_closed)
+	add_child(_subtitle_style_dialog)
+
+	_subtitle_caption.gui_input.connect(_on_subtitle_caption_input)
+	_subtitle_caption.resized.connect(_layout_subtitle_caption)
+	_subtitle_layer.resized.connect(_layout_subtitle_caption)
+
 	_subtitle_button.pressed.connect(_open_subtitle_menu)
 	_subtitle_config = SubtitleModels.load_config()
+	_apply_subtitle_style(_subtitle_config, false)
 	_rebuild_subtitle_menu()
 
 	var saved_lang: String = "off" if headless else str(_subtitle_config.get("target_lang", "off"))
@@ -618,6 +638,7 @@ func _rebuild_subtitle_menu() -> void:
 		if i == 0:
 			_subtitle_menu.add_separator()
 	_subtitle_menu.add_separator()
+	_subtitle_menu.add_item("字幕样式与位置…", SUBTITLE_MENU_STYLE_ID)
 	_subtitle_menu.add_item("离线模型管理 / 下载…", SUBTITLE_MENU_MANAGE_ID)
 
 
@@ -635,6 +656,9 @@ func _open_subtitle_menu() -> void:
 
 
 func _on_subtitle_menu_selected(id: int) -> void:
+	if id == SUBTITLE_MENU_STYLE_ID:
+		_open_subtitle_style_dialog()
+		return
 	if id == SUBTITLE_MENU_MANAGE_ID:
 		_open_subtitle_models_dialog()
 		return
@@ -687,8 +711,9 @@ func _apply_subtitle_language(lang_code: String, persist: bool = true, announce:
 	_update_subtitle_button()
 	_rebuild_subtitle_menu()
 	if lang_code == "off":
-		_subtitle_caption.hide()
-		_subtitle_caption.text = ""
+		if not _subtitle_previewing:
+			_subtitle_caption.hide()
+			_subtitle_caption.text = ""
 		if _live_subtitles != null:
 			_live_subtitles.configure("off", "", "")
 		if announce:
@@ -712,8 +737,144 @@ func _open_subtitle_models_dialog() -> void:
 	_subtitle_dialog.open_manager(_runtime_dir, _subtitle_config, available)
 
 
+func _open_subtitle_style_dialog() -> void:
+	if _subtitle_style_dialog == null:
+		return
+	_subtitle_previewing = true
+	var available: Vector2i = DisplayScale.available_dialog_size(DisplayScale.logical_viewport_size(get_window()))
+	_subtitle_style_dialog.open_style_dialog(_subtitle_config, available)
+	_show_subtitle_text(_subtitle_caption.text if (_subtitle_caption.visible and not _subtitle_caption.text.is_empty()) else SUBTITLE_PREVIEW_SAMPLE)
+
+
+func _on_subtitle_style_changed(style: Dictionary) -> void:
+	_apply_subtitle_style(style, false)
+
+
+func _on_subtitle_style_committed(style: Dictionary) -> void:
+	_apply_subtitle_style(style, true)
+
+
+func _on_subtitle_style_dialog_closed() -> void:
+	_subtitle_previewing = false
+	if _subtitle_caption.text == SUBTITLE_PREVIEW_SAMPLE:
+		_subtitle_caption.hide()
+		_subtitle_caption.text = ""
+
+
+func _apply_subtitle_style(source: Dictionary, persist: bool = false) -> void:
+	var style: Dictionary = SubtitleModels.normalize_style(source)
+	for key in style.keys():
+		_subtitle_config[key] = style[key]
+	if _subtitle_style_box == null:
+		_subtitle_style_box = UiTheme.flat(Color(0.03, 0.05, 0.08, 0.80), 8, Color(1.0, 1.0, 1.0, 0.12), 1, 16.0, 7.0, 16.0, 7.0, 8, 0.55)
+		_subtitle_caption.add_theme_stylebox_override("normal", _subtitle_style_box)
+	var text_hex: String = str(style["text_color"])
+	var text_alpha: float = float(style["text_alpha"])
+	var bg_alpha: float = float(style["bg_alpha"])
+	var font_size: int = int(style["font_size"])
+
+	var text_col := Color.html(text_hex)
+	text_col.a = text_alpha
+	_subtitle_caption.add_theme_color_override("font_color", text_col)
+	_subtitle_caption.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.85 * text_alpha))
+	_subtitle_caption.add_theme_font_size_override("font_size", font_size)
+
+	if bg_alpha <= 0.01:
+		_subtitle_style_box.draw_center = false
+		_subtitle_style_box.bg_color = Color(0.03, 0.05, 0.08, 0.0)
+		_subtitle_style_box.border_width_left = 0
+		_subtitle_style_box.border_width_top = 0
+		_subtitle_style_box.border_width_right = 0
+		_subtitle_style_box.border_width_bottom = 0
+		_subtitle_style_box.shadow_size = 0
+	else:
+		_subtitle_style_box.draw_center = true
+		_subtitle_style_box.bg_color = Color(0.03, 0.05, 0.08, bg_alpha)
+		_subtitle_style_box.border_width_left = 1
+		_subtitle_style_box.border_width_top = 1
+		_subtitle_style_box.border_width_right = 1
+		_subtitle_style_box.border_width_bottom = 1
+		_subtitle_style_box.border_color = Color(1.0, 1.0, 1.0, 0.12 * bg_alpha)
+		_subtitle_style_box.shadow_size = 8
+		_subtitle_style_box.shadow_color = Color(0.0, 0.0, 0.0, 0.55 * bg_alpha)
+
+	if persist and DisplayServer.get_name() != "headless":
+		SubtitleModels.save_config(_subtitle_config)
+	_layout_subtitle_caption()
+
+
+func _layout_subtitle_caption() -> void:
+	if _subtitle_caption == null or _subtitle_layer == null or _subtitle_dragging:
+		return
+	var layer_size: Vector2 = _subtitle_layer.size
+	if layer_size.x <= 0.0 or layer_size.y <= 0.0:
+		return
+	var max_w: float = clampf(layer_size.x * 0.84, 240.0, 760.0)
+	_subtitle_caption.custom_minimum_size = Vector2(max_w, 0.0)
+	_subtitle_caption.reset_size()
+	var caption_size: Vector2 = _subtitle_caption.size
+	if caption_size.x <= 0.0 or caption_size.y <= 0.0:
+		caption_size = _subtitle_caption.get_combined_minimum_size()
+	var pos_x: float = float(_subtitle_config.get("pos_x", SubtitleModels.DEFAULT_POS_X))
+	var pos_y: float = float(_subtitle_config.get("pos_y", SubtitleModels.DEFAULT_POS_Y))
+	_subtitle_caption.position = SubtitleModels.compute_caption_top_left(layer_size, caption_size, pos_x, pos_y)
+
+
+func _on_subtitle_caption_input(event: InputEvent) -> void:
+	if not _subtitle_caption.visible:
+		return
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		var mb: InputEventMouseButton = event
+		if mb.pressed:
+			_subtitle_caption.accept_event()
+			_video_click_version += 1
+			if mb.double_click:
+				_subtitle_dragging = false
+				_subtitle_config["pos_x"] = SubtitleModels.DEFAULT_POS_X
+				_subtitle_config["pos_y"] = SubtitleModels.DEFAULT_POS_Y
+				if _subtitle_style_dialog != null:
+					_subtitle_style_dialog.sync_position(SubtitleModels.DEFAULT_POS_X, SubtitleModels.DEFAULT_POS_Y)
+				if DisplayServer.get_name() != "headless":
+					SubtitleModels.save_config(_subtitle_config)
+				_layout_subtitle_caption()
+				_show_notice("已重置字幕位置")
+				return
+			_subtitle_dragging = true
+			_subtitle_drag_offset = _subtitle_layer.get_local_mouse_position() - _subtitle_caption.position
+		elif _subtitle_dragging:
+			_subtitle_caption.accept_event()
+			_subtitle_dragging = false
+			var norm: Vector2 = SubtitleModels.compute_normalized_pos(
+				_subtitle_layer.size, _subtitle_caption.size, _subtitle_caption.position, true
+			)
+			_subtitle_config["pos_x"] = norm.x
+			_subtitle_config["pos_y"] = norm.y
+			if _subtitle_style_dialog != null:
+				_subtitle_style_dialog.sync_position(norm.x, norm.y)
+			if DisplayServer.get_name() != "headless":
+				SubtitleModels.save_config(_subtitle_config)
+			_layout_subtitle_caption()
+	elif event is InputEventMouseMotion and _subtitle_dragging:
+		_subtitle_caption.accept_event()
+		var target_top_left: Vector2 = _subtitle_layer.get_local_mouse_position() - _subtitle_drag_offset
+		var norm_live: Vector2 = SubtitleModels.compute_normalized_pos(
+			_subtitle_layer.size, _subtitle_caption.size, target_top_left, false
+		)
+		_subtitle_caption.position = SubtitleModels.compute_caption_top_left(
+			_subtitle_layer.size, _subtitle_caption.size, norm_live.x, norm_live.y
+		)
+
+
+func _show_subtitle_text(line: String) -> void:
+	_subtitle_caption.text = line
+	if not _subtitle_caption.visible:
+		_subtitle_caption.show()
+	_layout_subtitle_caption()
+
+
 func _on_subtitle_models_updated(new_config: Dictionary) -> void:
-	_subtitle_config = new_config.duplicate(true)
+	_subtitle_config["whisper_model"] = str(new_config.get("whisper_model", ""))
+	_subtitle_config["translator_model"] = str(new_config.get("translator_model", ""))
 	var desired: String = _pending_subtitle_lang if not _pending_subtitle_lang.is_empty() else str(_subtitle_config.get("target_lang", "off"))
 	if desired != "off" and _has_required_subtitle_models(desired):
 		_pending_subtitle_lang = ""
@@ -730,29 +891,29 @@ func _update_subtitle_button() -> void:
 	var info: Dictionary = SubtitleModels.get_language_info(_subtitle_lang)
 	_subtitle_button.text = "" if compact else str(info.get("short", "字幕"))
 	if active:
-		_subtitle_button.tooltip_text = "实时离线字幕：%s（点击或按 T 切换目标语种）" % str(info.get("label", _subtitle_lang))
+		_subtitle_button.tooltip_text = "实时离线字幕：%s（点击或按 T 切换目标语种与样式）" % str(info.get("label", _subtitle_lang))
 	else:
-		_subtitle_button.tooltip_text = "实时离线语音翻译字幕（点击或按 T 选择目标语种）"
+		_subtitle_button.tooltip_text = "实时离线语音翻译字幕（点击或按 T 选择目标语种与样式）"
 
 
 func _update_subtitle_caption(ready: bool, position: float, duration: float) -> void:
 	if _live_subtitles == null or not _live_subtitles.is_active() or not ready:
-		if _subtitle_caption.visible:
+		if _subtitle_previewing:
+			_show_subtitle_text(SUBTITLE_PREVIEW_SAMPLE)
+		elif _subtitle_caption.visible:
 			_subtitle_caption.hide()
 			_subtitle_caption.text = ""
 		return
 	_live_subtitles.update_playback(position, duration)
 	var line: String = _live_subtitles.get_subtitle_at(position)
 	if line.is_empty():
-		if _subtitle_caption.visible:
+		if _subtitle_previewing:
+			_show_subtitle_text(SUBTITLE_PREVIEW_SAMPLE)
+		elif _subtitle_caption.visible:
 			_subtitle_caption.hide()
 			_subtitle_caption.text = ""
 	else:
-		var max_w: float = maxf(240.0, _viewport.size.x * 0.84)
-		_subtitle_caption.custom_minimum_size = Vector2(minf(max_w, 680.0), 0.0)
-		_subtitle_caption.text = line
-		if not _subtitle_caption.visible:
-			_subtitle_caption.show()
+		_show_subtitle_text(line)
 
 
 
@@ -1207,7 +1368,9 @@ func _sync_video_viewport_size() -> void:
 
 
 func _has_modal_dialog_open() -> bool:
-	return _files.visible or _private_files.visible or (_subtitle_dialog != null and _subtitle_dialog.visible)
+	return _files.visible or _private_files.visible \
+			or (_subtitle_dialog != null and _subtitle_dialog.visible) \
+			or (_subtitle_style_dialog != null and _subtitle_style_dialog.visible)
 
 
 func _refresh_embedded_dialogs() -> void:
