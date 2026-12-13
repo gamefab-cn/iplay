@@ -12,15 +12,18 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build"
 IGODOT = BUILD / "igodot"
-BUILT_IGODOT = BUILD / "igodot-built"
 AI_RUNTIME = BUILD / "ai-runtime"
 PROJECT = ROOT / "project"
 RUNTIME = BUILD / "windows-runtime"
 ARTIFACT = ROOT / "dist" / "iplay-windows-x64.zip"
-RELEASE = "https://github.com/gamefab-cn/igodot/releases/download/desktop-v0.1.0-rc4"
-ENGINE_SOURCE = "https://raw.githubusercontent.com/gamefab-cn/igodot/a76729fa37ca7783f81fe190e6dbaf49b2d34cf2"
-EDITOR = "iGodot_DesktopApp_desktop-v0.1.0-rc4_win64.exe"
-TEMPLATE = "windows_desktop_app_release_x86_64.exe"
+RELEASE = "https://github.com/gamefab-cn/igodot/releases/download/desktop-v4.7.2"
+ENGINE_SOURCE = "https://raw.githubusercontent.com/gamefab-cn/igodot/5d0c19ed47d96b8dbe1abe31b87b9ebc7d67b09d"
+EDITOR_ZIP = "iGodot_DesktopApp_desktop-v4.7.2_win64.zip"
+EDITOR_SHA256 = "2713cff265b4256926e182cb834fc4290119d086768197ef8421e0cd2ff75b80"
+EDITOR_EXE = "iGodot_DesktopApp_desktop-v4.7.2_win64.exe"
+TEMPLATE_ZIP = "windows_desktop_app_release_x86_64.zip"
+TEMPLATE_SHA256 = "c208cd4f73712bc531b0b7ea92243219636ddf383769e9ac7fb85ea7667133ba"
+TEMPLATE_EXE = "windows_desktop_app_release_x86_64.exe"
 
 WHISPER_RELEASE = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907"
 WHISPER_ZIP = "whisper-bin-x64.zip"
@@ -103,11 +106,40 @@ def extract_ai_engines(whisper_archive, llama_archive, package, licenses):
         )
 
 
+def extract_igodot_archive(archive, destination, expected_exe, digest):
+    marker = destination / ".iplay-igodot"
+    exe_path = destination / expected_exe
+    if marker.is_file() and marker.read_text(encoding="utf-8") == digest and exe_path.is_file():
+        return exe_path
+    if destination.exists():
+        shutil.rmtree(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    with ZipFile(archive) as zf:
+        zf.extractall(destination)
+    if not exe_path.is_file():
+        raise RuntimeError(f"Expected {expected_exe} inside {archive}")
+    marker.write_text(digest, encoding="utf-8")
+    return exe_path
+
+
 def run(command, timeout=120):
     subprocess.run(command, check=True, timeout=timeout)
 
 
-def export(editor, project, target):
+def ensure_d3d12_runtime(template, target_dir):
+    for name in ("D3D12Core", "d3d12SDKLayers"):
+        dst = target_dir / f"{name}.dll"
+        if dst.is_file():
+            continue
+        for candidate in (template.parent / f"{name}.x86_64.dll", template.parent / f"{name}.dll"):
+            if candidate.is_file():
+                shutil.copy2(candidate, dst)
+                break
+    if not (target_dir / "D3D12Core.dll").is_file():
+        raise RuntimeError(f"Missing Direct3D 12 Agility SDK runtime in {target_dir}")
+
+
+def export(editor, template, project, target):
     # Preload the extension on a clean checkout so the headless editor never
     # reaches its interactive extension-discovery restart dialog.
     cache = project / ".godot"
@@ -119,6 +151,7 @@ def export(editor, project, target):
         raise RuntimeError("The Windows export did not produce its executable and PCK.")
     if not (target.parent / "iplay_media.dll").is_file():
         raise RuntimeError("The Windows export did not include the playback extension.")
+    ensure_d3d12_runtime(template, target.parent)
 
 
 def run_player(executable, media, log, arguments):
@@ -162,7 +195,7 @@ def smoke_test(editor, template, package, work):
     ), encoding="utf-8")
     presets = project / "export_presets.cfg"
     presets.write_text(presets.read_text(encoding="utf-8").replace(
-        f"../.build/igodot/{TEMPLATE}", template.as_posix()
+        f"../.build/igodot/template/{TEMPLATE_EXE}", template.as_posix()
     ), encoding="utf-8")
     test_package = work / "test-package"
     test_package.mkdir()
@@ -170,7 +203,7 @@ def smoke_test(editor, template, package, work):
         shutil.copy2(library, test_package)
     shutil.copy2(package / "ffmpeg.exe", test_package / "ffmpeg.exe")
     shutil.copytree(package / "ai", test_package / "ai")
-    export(editor, project, test_package / "iplay.exe")
+    export(editor, template, project, test_package / "iplay.exe")
     output = run_player(test_package / "iplay.exe", media, work / "playback.log", [])
     if "Windows x64 playback passed" not in output:
         raise RuntimeError("The playback assertions did not finish.")
@@ -182,18 +215,15 @@ def main():
     if not (RUNTIME / "mpv-2.dll").is_file():
         raise SystemExit("Build the runtime with scripts/prepare-windows-runtime.sh in MSYS2 UCRT64.")
     IGODOT.mkdir(parents=True, exist_ok=True)
-    if BUILT_IGODOT.is_dir():
-        editor = BUILT_IGODOT / EDITOR
-        template = IGODOT / TEMPLATE
-        shutil.copy2(BUILT_IGODOT / TEMPLATE, template)
-    else:
-        editor = download(EDITOR, "dbcfeb9e4e41ce9c6ab1c6ef1720ecf590bd5b3c9cc15ad7bdd60a7e45c4b0c3")
-        template = download(TEMPLATE, "f130cdbeb1bbde276c6e47f1947b762234adead31079abf68829a5a8fc0e5ffb")
+    editor_archive = download(EDITOR_ZIP, EDITOR_SHA256)
+    template_archive = download(TEMPLATE_ZIP, TEMPLATE_SHA256)
+    editor = extract_igodot_archive(editor_archive, IGODOT / "editor", EDITOR_EXE, EDITOR_SHA256)
+    template = extract_igodot_archive(template_archive, IGODOT / "template", TEMPLATE_EXE, TEMPLATE_SHA256)
     engine_license = download(
         "LICENSE.txt", "b0435e3b3e4e55238f05f4b306f30524a1b2e20147810d436eaa554fa6855c80", ENGINE_SOURCE
     )
     engine_copyright = download(
-        "COPYRIGHT.txt", "6acd88cfabbcdca0e435cb90b2f90145e06bdd84231b63a420a9ee3585f1a07a", ENGINE_SOURCE
+        "COPYRIGHT.txt", "cb1980c88089573bcacd7221d777c689bb8bbd778799f24c27fca0fe5f774d6d", ENGINE_SOURCE
     )
     whisper_archive = download(WHISPER_ZIP, WHISPER_SHA256, WHISPER_RELEASE, AI_RUNTIME)
     llama_archive = download(LLAMA_ZIP, LLAMA_SHA256, LLAMA_RELEASE, AI_RUNTIME)
@@ -212,7 +242,7 @@ def main():
         shutil.copy2(ROOT / "third_party" / "whisper.cpp-LICENSE.txt", licenses / "whisper.cpp-LICENSE.txt")
         shutil.copy2(ROOT / "third_party" / "llama.cpp-LICENSE.txt", licenses / "llama.cpp-LICENSE.txt")
         extract_ai_engines(whisper_archive, llama_archive, package, licenses)
-        export(editor, PROJECT, package / "iplay.exe")
+        export(editor, template, PROJECT, package / "iplay.exe")
         for binary in package.iterdir():
             if binary.suffix.lower() in {".exe", ".dll"}:
                 verify_amd64(binary)

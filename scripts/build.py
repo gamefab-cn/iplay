@@ -56,6 +56,6 @@ if __name__ == "__main__":
         raise SystemExit("SCons is required. Install it with python -m pip install scons.")
     subprocess.run([
         scons, "platform=windows", "arch=x86_64", "target=template_release",
-        "api_version=4.8", "deprecated=no", "use_static_cpp=yes",
+        "api_version=4.7", "deprecated=no", "use_static_cpp=yes",
         f"build_profile={ROOT / 'native' / 'api-profile.json'}", *sys.argv[1:],
     ], cwd=ROOT / "native", check=True)

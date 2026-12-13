@@ -38,7 +38,7 @@ pkgconfig="$(cygpath -m "$prefix/lib/pkgconfig")"
 (
     cd "$work/ffmpeg"
     PKG_CONFIG_PATH="$pkgconfig" ./configure --prefix="$(cygpath -m "$prefix")" \
-        --disable-autodetect --disable-doc --disable-debug --disable-x86asm \
+        --disable-autodetect --disable-doc --disable-debug \
         --disable-programs --enable-ffmpeg --enable-shared --disable-static \
         --enable-w32threads --disable-pthreads --enable-d3d11va --enable-dxva2 \
         --enable-ffnvcodec --enable-nvdec \
@@ -58,6 +58,8 @@ PKG_CONFIG_PATH="$pkgconfig" \
     -Dgpl=false -Dcplayer=false -Dlibmpv=true -Ddefault_library=shared \
     -Dauto_features=disabled -Dwin32-threads=enabled -Dd3d11=enabled \
     -Dcuda-hwaccel=enabled -Dcuda-interop=enabled \
+    -Dd3d-hwaccel=enabled -Dd3d9-hwaccel=enabled \
+    -Dgl-dxinterop=enabled -Dgl-dxinterop-d3d9=enabled -Dplain-gl=enabled \
     -Dshaderc=enabled -Dspirv-cross=enabled -Dgl=enabled -Dgl-win32=enabled -Dwasapi=enabled
 meson compile -C "$work/mpv-build" --jobs "$jobs"
 mpv="$(find "$work/mpv-build" -maxdepth 1 -type f -iname '*mpv*.dll' -print -quit)"

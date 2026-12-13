@@ -1,6 +1,6 @@
 [configuration]
 entry_symbol = "iplay_media_init"
-compatibility_minimum = "4.8"
+compatibility_minimum = "4.7"
 
 [libraries]
 windows.x86_64 = "res://bin/iplay_media.dll"

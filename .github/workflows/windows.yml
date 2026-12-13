@@ -36,6 +36,7 @@ jobs:
           install: >-
             curl diffutils make tar xz
             mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-nasm
             mingw-w64-ucrt-x86_64-meson
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-pkgconf
@@ -54,31 +55,6 @@ jobs:
         with:
           path: .build/windows-runtime
           key: ${{ steps.runtime.outputs.cache-primary-key }}
-
-      - uses: actions/cache/restore@v4
-        id: igodot
-        with:
-          path: .build/igodot-built
-          key: windows-2025-igodot-desktop-${{ hashFiles('scripts/build-igodot.ps1') }}
-
-      - name: Check out pinned iGodot desktop source
-        if: steps.igodot.outputs.cache-hit != 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: gamefab-cn/igodot
-          ref: a76729fa37ca7783f81fe190e6dbaf49b2d34cf2
-          path: .build/igodot-source
-          persist-credentials: false
-
-      - name: Build iGodot desktop editor and export template
-        if: steps.igodot.outputs.cache-hit != 'true'
-        run: ./scripts/build-igodot.ps1 -SourceDirectory .build/igodot-source
-
-      - uses: actions/cache/save@v4
-        if: steps.igodot.outputs.cache-hit != 'true'
-        with:
-          path: .build/igodot-built
-          key: ${{ steps.igodot.outputs.cache-primary-key }}
 
       - name: Export Windows player and test local playback
         run: python scripts/package-windows.py

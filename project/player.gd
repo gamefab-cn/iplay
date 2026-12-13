@@ -77,7 +77,10 @@ var _regular_resume_id := 0
 var _pending_resume := 0.0
 
 var _media: Object
-var _texture: ImageTexture
+var _texture: Texture2D
+var _rd_texture: Texture2DRD
+var _rd_texture_rid: RID
+var _rd_texture_size := Vector2i.ZERO
 var _path := ""
 var _state: Dictionary = {}
 var _poll_elapsed := 0.0
@@ -119,12 +122,25 @@ func _ready() -> void:
 	if not shader_dir.is_empty():
 		media.set_shader_directory(shader_dir)
 	var error: String = ""
-	if headless or RenderingServer.is_on_render_thread():
-		error = media.start(runtime_dir, headless)
+	if headless:
+		error = media.start(runtime_dir, true)
 	else:
-		var result: Array = [""]
-		RenderingServer.call_on_render_thread(func() -> void: result[0] = media.start(runtime_dir, false))
-		error = str(result[0])
+		var rd: RenderingDevice = RenderingServer.get_rendering_device()
+		if rd != null:
+			var d3d12_dev: int = int(rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_LOGICAL_DEVICE, RID(), 0))
+			var d3d12_queue: int = int(rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_COMMAND_QUEUE, RID(), 0))
+			if RenderingServer.is_on_render_thread():
+				error = media.start_d3d12(runtime_dir, false, d3d12_dev, d3d12_queue)
+			else:
+				var result: Array = [""]
+				RenderingServer.call_on_render_thread(func() -> void: result[0] = media.start_d3d12(runtime_dir, false, d3d12_dev, d3d12_queue))
+				error = str(result[0])
+		elif RenderingServer.is_on_render_thread():
+			error = media.start(runtime_dir, false)
+		else:
+			var result: Array = [""]
+			RenderingServer.call_on_render_thread(func() -> void: result[0] = media.start(runtime_dir, false))
+			error = str(result[0])
 	if not error.is_empty():
 		_show_startup_error(error)
 		return
@@ -192,15 +208,31 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	OS.low_processor_usage_mode = true
 	if _live_subtitles != null:
 		_live_subtitles.shutdown()
 		_live_subtitles = null
+	if _picture != null:
+		_picture.texture = null
+	_texture = null
+	if _rd_texture != null:
+		_rd_texture.texture_rd_rid = RID()
+		_rd_texture = null
+	var rd_rid: RID = _rd_texture_rid
+	_rd_texture_rid = RID()
+	_rd_texture_size = Vector2i.ZERO
 	if _media == null:
 		return
 	var media_ref: Object = _media
 	_media = null
-	if bool(media_ref.is_opengl()):
-		RenderingServer.call_on_render_thread(media_ref.shutdown)
+	if bool(media_ref.is_gpu()):
+		RenderingServer.call_on_render_thread(func() -> void:
+			if rd_rid.is_valid():
+				var rd: RenderingDevice = RenderingServer.get_rendering_device()
+				if rd != null:
+					rd.free_rid(rd_rid)
+			media_ref.shutdown()
+		)
 	else:
 		media_ref.shutdown()
 
@@ -435,7 +467,9 @@ func _update_decode_button() -> void:
 		_decode_mode.tooltip_text = "当前使用软件解码，点击切换为硬解"
 
 	if _state.get("video", false):
-		_decode_mode.tooltip_text += "\n%s · 渲染丢帧 %d" % [_state.get("renderer", ""), _state.get("video_drops", 0)]
+		var renderer_id: String = str(_state.get("renderer", ""))
+		var renderer_label: String = "Direct3D 12" if renderer_id == "d3d12" else ("OpenGL" if renderer_id == "opengl" else "软件渲染")
+		_decode_mode.tooltip_text += "\n%s · 渲染丢帧 %d" % [renderer_label, _state.get("video_drops", 0)]
 
 
 func _load_enhance_mode() -> String:
@@ -480,7 +514,7 @@ func _set_enhance_mode(mode: String, persist: bool = true) -> void:
 		_update_enhance_button()
 		return
 	_update_enhance_button()
-	var gpu: bool = bool(_media.is_opengl())
+	var gpu: bool = bool(_media.is_gpu())
 	match mode:
 		"clear":
 			_show_notice("画质增强：清晰（GPU 去色带 + AMD CAS 锐化）" if gpu else "画质增强：清晰（自适应锐化 + 去色带）")
@@ -491,12 +525,12 @@ func _set_enhance_mode(mode: String, persist: bool = true) -> void:
 		"soft":
 			_show_notice("画质增强：护眼（GPU 去色带 + 柔和调色）" if gpu else "画质增强：护眼（去色带 + 柔和调色）")
 		_:
-			_show_notice("画质模式：原画（GPU 高质量缩放 + HDR 色调映射）" if gpu else "画质模式：原画（无滤镜）")
+			_show_notice("画质模式：原画（GPU 零拷贝渲染 + HDR 色调映射）" if gpu else "画质模式：原画（无滤镜）")
 
 
 func _update_enhance_button() -> void:
 	var compact: bool = _is_compact_layout()
-	var gpu: bool = _media != null and bool(_media.is_opengl())
+	var gpu: bool = _media != null and bool(_media.is_gpu())
 	_enhance.custom_minimum_size = Vector2(32 if compact else 0, 32)
 	_enhance.set_pressed_no_signal(_enhance_mode != "off")
 	match _enhance_mode:
@@ -812,6 +846,38 @@ func _seek_with_keyboard(seconds: float) -> void:
 		_media.seek(seconds)
 
 
+func _render_d3d12_on_render_thread(media_ref: Object, width: int, height: int) -> void:
+	if media_ref == null or _rd_texture == null:
+		return
+	if _rd_texture_size != Vector2i(width, height) or not _rd_texture_rid.is_valid():
+		var native_ptr: int = int(media_ref.ensure_d3d12_texture(width, height))
+		if native_ptr <= 0:
+			return
+		var rd: RenderingDevice = RenderingServer.get_rendering_device()
+		if rd == null:
+			return
+		var new_rid: RID = rd.texture_create_from_extension(
+			RenderingDevice.TEXTURE_TYPE_2D,
+			RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM,
+			RenderingDevice.TEXTURE_SAMPLES_1,
+			RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT,
+			native_ptr,
+			width,
+			height,
+			1,
+			1
+		)
+		if not new_rid.is_valid():
+			return
+		var old_rid: RID = _rd_texture_rid
+		_rd_texture_rid = new_rid
+		_rd_texture_size = Vector2i(width, height)
+		_rd_texture.texture_rd_rid = new_rid
+		if old_rid.is_valid():
+			rd.free_rid(old_rid)
+	media_ref.render_d3d12_frame(width, height)
+
+
 func _process(delta: float) -> void:
 	if _media == null:
 		return
@@ -820,7 +886,17 @@ func _process(delta: float) -> void:
 		_poll_elapsed = 0.0
 		_update_controls()
 	if _state.get("video", false):
-		if bool(_media.is_opengl()):
+		if bool(_media.is_d3d12()):
+			var target: Vector2i = _media.prepare_gl_frame()
+			if target.x > 0 and target.y > 0:
+				if _rd_texture == null:
+					_rd_texture = Texture2DRD.new()
+				if _texture != _rd_texture:
+					_texture = _rd_texture
+					_picture.texture = _texture
+					_update_video_tools()
+				RenderingServer.call_on_render_thread(_render_d3d12_on_render_thread.bind(_media, target.x, target.y))
+		elif bool(_media.is_opengl()):
 			var target: Vector2i = _media.prepare_gl_frame()
 			if target.x > 0 and target.y > 0:
 				if _texture == null or _texture.get_size() != Vector2(target):
@@ -834,12 +910,12 @@ func _process(delta: float) -> void:
 		else:
 			var image: Image = _media.next_frame()
 			if image != null:
-				if _texture == null or _texture.get_size() != Vector2(image.get_size()):
+				if _texture == null or not (_texture is ImageTexture) or _texture.get_size() != Vector2(image.get_size()):
 					_texture = ImageTexture.create_from_image(image)
 					_picture.texture = _texture
 					_update_video_tools()
 				else:
-					_texture.update(image)
+					(_texture as ImageTexture).update(image)
 
 
 func _update_controls() -> void:
@@ -861,6 +937,7 @@ func _update_controls() -> void:
 	var can_start_queue := not _private and _path.is_empty() and not _queue.entries.is_empty()
 	_play_button.disabled = not (ready or ended or can_start_queue)
 	var playing: bool = ready and not bool(_state.get("paused", true))
+	OS.low_processor_usage_mode = not (playing and bool(_state.get("video", false)))
 	_play_button.text = "暂停" if playing else "播放"
 	_play_button.icon = _icons["pause"] if playing else _icons["play"]
 	_open_button.theme_type_variation = &"OpenButton" if (ready or not _path.is_empty()) else (&"OpenButtonPrivate" if _private else &"OpenButtonIdle")

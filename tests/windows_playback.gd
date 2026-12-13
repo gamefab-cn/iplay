@@ -19,7 +19,7 @@ func _ready() -> void:
 		await get_tree().create_timer(0.05).timeout
 		if app.get("_texture") != null:
 			break
-	var texture: ImageTexture = app.get("_texture")
+	var texture: Texture2D = app.get("_texture")
 	if texture == null or texture.get_size() != Vector2(640, 360):
 		_fail("Video was not rendered at 640x360 (got %s): %s" % [texture.get_size() if texture != null else Vector2.ZERO, media.snapshot()])
 		return
@@ -213,7 +213,7 @@ func _check_decode_mode(app: Control, media: Object) -> bool:
 func _check_enhance_mode(app: Control, media: Object) -> bool:
 	var enhance_button: Button = app.get_node("%Enhance")
 	var initial_snap: Dictionary = media.snapshot()
-	if str(initial_snap.get("renderer", "")) != "sw" or bool(media.is_opengl()):
+	if str(initial_snap.get("renderer", "")) != "sw" or bool(media.is_gpu()):
 		return _fail_check("Headless playback should fall back to software renderer: " + str(initial_snap))
 	var shader_dir: String = VideoShaders.prepare_shader_dir()
 	if shader_dir.is_empty():
@@ -254,7 +254,7 @@ func _check_enhance_mode(app: Control, media: Object) -> bool:
 			return _fail_check("Enhance preset %s failed to apply cleanly: %s" % [target_mode, str(snap)])
 		if enhance_button.button_pressed != target_pressed or enhance_button.text != target_label:
 			return _fail_check("Enhance button state mismatch for %s: pressed=%s text=%s" % [target_mode, str(enhance_button.button_pressed), enhance_button.text])
-		var tex: ImageTexture = app.get("_texture")
+		var tex: Texture2D = app.get("_texture")
 		if tex == null or tex.get_size().x <= 0.0 or tex.get_size().y <= 0.0:
 			return _fail_check("Video texture became invalid under enhance preset: " + target_mode)
 	return true
@@ -379,15 +379,15 @@ func _check_portrait_and_viewport_scaling(app: Control, media: Object) -> bool:
 
 	media.set_viewport_size(900, 1600)
 	app.call("_start_media", portrait)
-	var portrait_tex: ImageTexture = null
+	var portrait_tex: Texture2D = null
 	for attempt in range(80):
 		await get_tree().create_timer(0.05).timeout
-		var candidate: ImageTexture = app.get("_texture")
+		var candidate: Texture2D = app.get("_texture")
 		if candidate != null and candidate.get_size() == Vector2(720, 1280):
 			portrait_tex = candidate
 			break
 	if portrait_tex == null:
-		var actual_tex: ImageTexture = app.get("_texture")
+		var actual_tex: Texture2D = app.get("_texture")
 		return _fail_check("Portrait video did not render at native 720x1280: " + str(actual_tex.get_size() if actual_tex != null else Vector2.ZERO))
 
 	var portrait_img := portrait_tex.get_image()
@@ -402,15 +402,15 @@ func _check_portrait_and_viewport_scaling(app: Control, media: Object) -> bool:
 		media.toggle_pause()
 	await get_tree().create_timer(0.15).timeout
 	media.set_viewport_size(360, 640)
-	var resized_tex: ImageTexture = null
+	var resized_tex: Texture2D = null
 	for attempt in range(30):
 		await get_tree().create_timer(0.05).timeout
-		var candidate: ImageTexture = app.get("_texture")
+		var candidate: Texture2D = app.get("_texture")
 		if candidate != null and candidate.get_size() == Vector2(360, 640):
 			resized_tex = candidate
 			break
 	if resized_tex == null:
-		var actual_resized: ImageTexture = app.get("_texture")
+		var actual_resized: Texture2D = app.get("_texture")
 		return _fail_check("Paused viewport resize did not rescale portrait video to 360x640: " + str(actual_resized.get_size() if actual_resized != null else Vector2.ZERO))
 
 	app.call("_sync_video_viewport_size")
