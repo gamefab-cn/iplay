@@ -25,9 +25,14 @@ const SPEED_MAX := 4.0
 const SPEED_STEP := 0.25
 const TEMP_BOOST_SPEED := 2.0
 const TEMP_BOOST_HOLD_DELAY := 0.28
+const FULLSCREEN_IDLE_HIDE_DELAY := 2.5
+const FULLSCREEN_UI_FADE_DURATION := 0.18
 
 @onready var _margin: MarginContainer = %Margin
+@onready var _layout: VBoxContainer = %Layout
 @onready var _viewport: PanelContainer = %Viewport
+@onready var _control_deck: PanelContainer = %ControlDeck
+@onready var _fullscreen_deck_slot: MarginContainer = %FullscreenDeckSlot
 @onready var _idle_overlay: MarginContainer = %IdleOverlay
 @onready var _emblem_icon: TextureRect = %EmblemIcon
 @onready var _status: Label = %Status
@@ -112,6 +117,12 @@ var _dragging := false
 var _space_down := false
 var _frame_stepping := false
 var _windowed_mode := Window.MODE_WINDOWED
+var _fullscreen_active := false
+var _fullscreen_ui_visible := true
+var _fullscreen_idle_elapsed := 0.0
+var _fullscreen_deck_style: StyleBoxFlat
+var _fullscreen_ui_tween: Tween
+var _last_mouse_pos := Vector2(-1.0, -1.0)
 var _notice_version := 0
 var _video_click_version := 0
 var _ui_scale := 1.0
@@ -223,6 +234,7 @@ func _ready() -> void:
 	get_window().focus_exited.connect(func() -> void:
 		_space_down = false
 		_end_temp_speed_boost()
+		_set_cursor_hidden(false)
 	)
 	_position.drag_started.connect(func() -> void: _dragging = true)
 	_position.drag_ended.connect(_seek_after_drag)
@@ -271,6 +283,7 @@ func _collect_startup_media_args() -> PackedStringArray:
 
 
 func _exit_tree() -> void:
+	_set_cursor_hidden(false)
 	if _media != null:
 		_save_playback_state()
 	OS.low_processor_usage_mode = true
@@ -1362,6 +1375,13 @@ func _process(delta: float) -> void:
 			_right_hold_elapsed += delta
 			if _right_hold_elapsed >= TEMP_BOOST_HOLD_DELAY:
 				_start_temp_speed_boost()
+	if _fullscreen_active:
+		if _should_keep_fullscreen_ui_visible():
+			_fullscreen_idle_elapsed = 0.0
+		elif _fullscreen_ui_visible:
+			_fullscreen_idle_elapsed += delta
+			if _fullscreen_idle_elapsed >= FULLSCREEN_IDLE_HIDE_DELAY:
+				_set_fullscreen_ui_visible(false, true)
 	if not _private and not _path.is_empty() and bool(_state.get("loaded", false)) and not bool(_state.get("paused", true)):
 		_state_save_elapsed += delta
 		if _state_save_elapsed >= PLAYBACK_STATE_SAVE_INTERVAL:
@@ -1547,10 +1567,11 @@ func _update_fullscreen_controls() -> void:
 	var compact: bool = _is_compact_layout()
 	if _icons.has("fullscreen"):
 		_fullscreen.icon = _icons["fullscreen_exit"] if fullscreen else _icons["fullscreen"]
-	_margin.add_theme_constant_override("margin_left", 8 if fullscreen else 14)
-	_margin.add_theme_constant_override("margin_top", 8 if fullscreen else 12)
-	_margin.add_theme_constant_override("margin_right", 8 if fullscreen else 14)
-	_margin.add_theme_constant_override("margin_bottom", 8 if fullscreen else 14)
+	_margin.add_theme_constant_override("margin_left", 0 if fullscreen else 14)
+	_margin.add_theme_constant_override("margin_top", 0 if fullscreen else 12)
+	_margin.add_theme_constant_override("margin_right", 0 if fullscreen else 14)
+	_margin.add_theme_constant_override("margin_bottom", 0 if fullscreen else 14)
+	_layout.add_theme_constant_override("separation", 0 if fullscreen else 10)
 	_controls.add_theme_constant_override("separation", 4 if compact else 6)
 	_play_button.custom_minimum_size = Vector2(64 if compact else 82, 34)
 	_screenshot.custom_minimum_size = Vector2(32 if compact else 0, 32)
@@ -1568,6 +1589,107 @@ func _update_fullscreen_controls() -> void:
 	_update_enhance_button()
 	_update_subtitle_button()
 	_update_speed_button()
+	_sync_fullscreen_overlay(fullscreen)
+
+
+func _sync_fullscreen_overlay(fullscreen: bool) -> void:
+	if fullscreen == _fullscreen_active:
+		return
+	_fullscreen_active = fullscreen
+	if fullscreen:
+		if _fullscreen_deck_style == null:
+			_fullscreen_deck_style = UiTheme.flat(
+				Color(0.043, 0.063, 0.098, 0.86),
+				12,
+				Color(1.0, 1.0, 1.0, 0.12),
+				1,
+				14.0,
+				10.0,
+				14.0,
+				10.0,
+				16,
+				0.55
+			)
+		_control_deck.add_theme_stylebox_override("panel", _fullscreen_deck_style)
+		if _control_deck.get_parent() != _fullscreen_deck_slot:
+			_control_deck.reparent(_fullscreen_deck_slot, false)
+		_fullscreen_idle_elapsed = 0.0
+		_last_mouse_pos = get_viewport().get_mouse_position()
+		_set_fullscreen_ui_visible(true, false)
+	else:
+		if _fullscreen_ui_tween != null:
+			_fullscreen_ui_tween.kill()
+			_fullscreen_ui_tween = null
+		_set_cursor_hidden(false)
+		_fullscreen_ui_visible = true
+		_fullscreen_idle_elapsed = 0.0
+		_control_deck.remove_theme_stylebox_override("panel")
+		_control_deck.modulate = Color(1.0, 1.0, 1.0, 1.0)
+		_control_deck.visible = true
+		if _control_deck.get_parent() != _layout:
+			_control_deck.reparent(_layout, false)
+		_fullscreen_deck_slot.visible = false
+	_sync_video_viewport_size.call_deferred()
+
+
+func _set_cursor_hidden(hidden: bool) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var desired := Input.MOUSE_MODE_HIDDEN if hidden else Input.MOUSE_MODE_VISIBLE
+	if Input.mouse_mode != desired:
+		Input.mouse_mode = desired
+
+
+func _should_keep_fullscreen_ui_visible() -> bool:
+	if _dragging or _subtitle_dragging or _has_modal_dialog_open() or _path.is_empty():
+		return true
+	if _subtitle_menu != null and _subtitle_menu.visible:
+		return true
+	if _speed_menu != null and _speed_menu.visible:
+		return true
+	if _fullscreen_ui_visible and _control_deck.visible:
+		var mouse_pos: Vector2 = get_global_mouse_position()
+		if _control_deck.get_global_rect().has_point(mouse_pos):
+			return true
+	return false
+
+
+func _set_fullscreen_ui_visible(show_ui: bool, animate: bool = true) -> void:
+	_fullscreen_ui_visible = show_ui
+	_set_cursor_hidden(not show_ui)
+	if _fullscreen_ui_tween != null:
+		_fullscreen_ui_tween.kill()
+		_fullscreen_ui_tween = null
+	var use_anim: bool = animate and DisplayServer.get_name() != "headless"
+	if show_ui:
+		_fullscreen_deck_slot.visible = true
+		_control_deck.visible = true
+		if use_anim:
+			_fullscreen_ui_tween = create_tween()
+			_fullscreen_ui_tween.tween_property(_control_deck, "modulate:a", 1.0, FULLSCREEN_UI_FADE_DURATION)
+		else:
+			_control_deck.modulate.a = 1.0
+	else:
+		if use_anim:
+			_fullscreen_ui_tween = create_tween()
+			_fullscreen_ui_tween.tween_property(_control_deck, "modulate:a", 0.0, FULLSCREEN_UI_FADE_DURATION)
+			_fullscreen_ui_tween.tween_callback(func() -> void:
+				if _fullscreen_active and not _fullscreen_ui_visible:
+					_control_deck.visible = false
+					_fullscreen_deck_slot.visible = false
+			)
+		else:
+			_control_deck.modulate.a = 0.0
+			_control_deck.visible = false
+			_fullscreen_deck_slot.visible = false
+
+
+func _wake_fullscreen_ui() -> void:
+	if not _fullscreen_active:
+		return
+	_fullscreen_idle_elapsed = 0.0
+	if not _fullscreen_ui_visible:
+		_set_fullscreen_ui_visible(true, true)
 
 
 func _is_compact_layout() -> bool:
@@ -1708,6 +1830,15 @@ func _schedule_video_click_toggle(version: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _fullscreen_active:
+		if event is InputEventMouseMotion:
+			var mm: InputEventMouseMotion = event
+			if mm.relative.length_squared() >= 1.0 \
+					or (_last_mouse_pos.x >= 0.0 and mm.position.distance_squared_to(_last_mouse_pos) >= 1.0):
+				_last_mouse_pos = mm.position
+				_wake_fullscreen_ui()
+		elif event is InputEventMouseButton and event.pressed:
+			_fullscreen_idle_elapsed = 0.0
 	if not event is InputEventKey:
 		return
 	var key_event: InputEventKey = event

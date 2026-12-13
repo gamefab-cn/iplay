@@ -27,6 +27,7 @@ theme_override_constants/margin_right = 14
 theme_override_constants/margin_bottom = 14
 
 [node name="Layout" type="VBoxContainer" parent="Margin"]
+unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/separation = 10
 
@@ -404,6 +405,22 @@ layout_mode = 2
 tooltip_text = "Ctrl+O"
 theme_type_variation = &"OpenButtonIdle"
 text = "打开文件"
+
+[node name="FullscreenDeckSlot" type="MarginContainer" parent="."]
+unique_name_in_owner = true
+visible = false
+layout_mode = 1
+anchors_preset = 12
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 0
+mouse_filter = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 18
 
 [node name="Files" parent="." instance=ExtResource("3")]
 unique_name_in_owner = true

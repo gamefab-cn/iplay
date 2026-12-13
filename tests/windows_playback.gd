@@ -575,8 +575,34 @@ func _check_video_click(app: Control, media: Object) -> bool:
 	await get_tree().create_timer(0.35).timeout
 	if bool(media.snapshot().get("paused", true)):
 		return _fail_check("Double-clicking the video viewport should toggle fullscreen without pausing.")
-	if bool(app.call("_is_fullscreen")):
+
+	var deck: Control = app.get_node("%ControlDeck")
+	var slot: Control = app.get_node("%FullscreenDeckSlot")
+	var layout: Control = app.get_node("%Layout")
+	var native_fs: bool = bool(app.call("_is_fullscreen"))
+	if not native_fs:
+		app.call("_sync_fullscreen_overlay", true)
+	if deck.get_parent() != slot or not deck.visible or not bool(app.get("_fullscreen_ui_visible")):
+		return _fail_check("Fullscreen mode did not dock ControlDeck into FullscreenDeckSlot.")
+
+	app.set("_fullscreen_idle_elapsed", float(app.FULLSCREEN_IDLE_HIDE_DELAY) + 0.1)
+	app.call("_process", 0.05)
+	if bool(app.get("_fullscreen_ui_visible")) or deck.visible:
+		return _fail_check("Fullscreen UI did not auto-hide after idle timeout.")
+
+	var motion := InputEventMouseMotion.new()
+	motion.position = Vector2(240.0, 180.0)
+	motion.relative = Vector2(24.0, 0.0)
+	app.call("_input", motion)
+	if not bool(app.get("_fullscreen_ui_visible")) or not deck.visible:
+		return _fail_check("Mouse movement in fullscreen did not reveal ControlDeck.")
+
+	if native_fs:
 		app.call("_toggle_fullscreen")
+	else:
+		app.call("_sync_fullscreen_overlay", false)
+	if deck.get_parent() != layout or not deck.visible or slot.visible:
+		return _fail_check("Exiting fullscreen did not restore ControlDeck to regular Layout.")
 	return true
 
 
