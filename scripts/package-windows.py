@@ -12,6 +12,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build"
 IGODOT = BUILD / "igodot"
+BUILT_IGODOT = BUILD / "igodot-built"
 AI_RUNTIME = BUILD / "ai-runtime"
 PROJECT = ROOT / "project"
 RUNTIME = BUILD / "windows-runtime"
@@ -181,8 +182,13 @@ def main():
     if not (RUNTIME / "mpv-2.dll").is_file():
         raise SystemExit("Build the runtime with scripts/prepare-windows-runtime.sh in MSYS2 UCRT64.")
     IGODOT.mkdir(parents=True, exist_ok=True)
-    editor = download(EDITOR, "dbcfeb9e4e41ce9c6ab1c6ef1720ecf590bd5b3c9cc15ad7bdd60a7e45c4b0c3")
-    template = download(TEMPLATE, "f130cdbeb1bbde276c6e47f1947b762234adead31079abf68829a5a8fc0e5ffb")
+    if BUILT_IGODOT.is_dir():
+        editor = BUILT_IGODOT / EDITOR
+        template = IGODOT / TEMPLATE
+        shutil.copy2(BUILT_IGODOT / TEMPLATE, template)
+    else:
+        editor = download(EDITOR, "dbcfeb9e4e41ce9c6ab1c6ef1720ecf590bd5b3c9cc15ad7bdd60a7e45c4b0c3")
+        template = download(TEMPLATE, "f130cdbeb1bbde276c6e47f1947b762234adead31079abf68829a5a8fc0e5ffb")
     engine_license = download(
         "LICENSE.txt", "b0435e3b3e4e55238f05f4b306f30524a1b2e20147810d436eaa554fa6855c80", ENGINE_SOURCE
     )
