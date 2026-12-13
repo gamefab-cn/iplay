@@ -3,11 +3,13 @@ config_version=5
 [application]
 config/name="iplay"
 config/windows_native_icon="res://iplay.ico"
-config/version="0.1.0"
+config/version="0.1.1"
 config/features=PackedStringArray("4.7", "Mobile")
 run/main_scene="res://main.tscn"
 run/low_processor_mode=true
 run/low_processor_mode_sleep_usec=6900
+boot_splash/bg_color=Color(0.0431373, 0.0588235, 0.0901961, 1)
+boot_splash/show_image=false
 
 [display]
 window/size/viewport_width=1024
