@@ -19,6 +19,12 @@ const VIDEO_CLICK_DELAY := 0.25
 const SUBTITLE_MENU_STYLE_ID := 998
 const SUBTITLE_MENU_MANAGE_ID := 999
 const SUBTITLE_PREVIEW_SAMPLE := "示例字幕 · 按住可拖动到任意位置"
+const SPEED_PRESETS: Array[float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
+const SPEED_MIN := 0.25
+const SPEED_MAX := 4.0
+const SPEED_STEP := 0.25
+const TEMP_BOOST_SPEED := 2.0
+const TEMP_BOOST_HOLD_DELAY := 0.28
 
 @onready var _margin: MarginContainer = %Margin
 @onready var _viewport: PanelContainer = %Viewport
@@ -52,6 +58,7 @@ const SUBTITLE_PREVIEW_SAMPLE := "示例字幕 · 按住可拖动到任意位置
 @onready var _decode_mode: Button = %DecodeMode
 @onready var _enhance: Button = %Enhance
 @onready var _subtitle_button: Button = %Subtitle
+@onready var _speed_button: Button = %Speed
 @onready var _notice: Label = %Notice
 @onready var _subtitle_layer: Control = %SubtitleLayer
 @onready var _subtitle_caption: Label = %SubtitleCaption
@@ -68,6 +75,11 @@ var _hwdec_active := ""
 var _warned_hwdec_generation := -1
 var _hwdec_switched_by_user := false
 var _enhance_mode := "off"
+var _playback_speed := 1.0
+var _speed_menu: PopupMenu
+var _right_key_down := false
+var _right_hold_elapsed := 0.0
+var _temp_speed_boost := false
 var _runtime_dir := ""
 var _subtitle_config: Dictionary = {}
 var _subtitle_lang := "off"
@@ -174,6 +186,7 @@ func _ready() -> void:
 			_enhance_mode = "off"
 	_enhance.pressed.connect(_cycle_enhance_mode)
 	_setup_subtitles(headless)
+	_setup_speed()
 	_update_fullscreen_controls()
 	_home = OS.get_environment("USERPROFILE")
 	if _home.is_empty() or not DirAccess.dir_exists_absolute(_home):
@@ -207,7 +220,10 @@ func _ready() -> void:
 	_shuffle.toggled.connect(_set_shuffle)
 	_refresh_queue()
 	get_window().files_dropped.connect(_files_dropped)
-	get_window().focus_exited.connect(func() -> void: _space_down = false)
+	get_window().focus_exited.connect(func() -> void:
+		_space_down = false
+		_end_temp_speed_boost()
+	)
 	_position.drag_started.connect(func() -> void: _dragging = true)
 	_position.drag_ended.connect(_seek_after_drag)
 	_position.value_changed.connect(_seek_with_keyboard)
@@ -297,6 +313,7 @@ func _apply_icons() -> void:
 	_decode_mode.icon = _icons["hwdec"]
 	_enhance.icon = _icons["enhance"]
 	_subtitle_button.icon = _icons["subtitle"]
+	_speed_button.icon = _icons["speed"]
 	%Private.icon = _icons["shield"]
 	%QueueToggle.icon = _icons["playlist"]
 	_open_button.icon = _icons["folder"]
@@ -322,6 +339,7 @@ func _show_startup_error(message: String) -> void:
 	_decode_mode.disabled = true
 	_enhance.disabled = true
 	_subtitle_button.disabled = true
+	_speed_button.disabled = true
 	%Private.disabled = true
 	%QueueToggle.disabled = true
 	_add.disabled = true
@@ -368,6 +386,7 @@ func _open_private_file(path: String) -> void:
 
 
 func _start_media(path: String, automatic: bool = false, paused: bool = false) -> void:
+	_end_temp_speed_boost()
 	_video_click_version += 1
 	_path = path
 	_frame_stepping = false
@@ -407,6 +426,7 @@ func _start_media(path: String, automatic: bool = false, paused: bool = false) -
 
 
 func _stop_media() -> void:
+	_end_temp_speed_boost()
 	_video_click_version += 1
 	_media.stop()
 	if _live_subtitles != null:
@@ -1022,6 +1042,149 @@ func _update_subtitle_caption(ready: bool, position: float, duration: float) -> 
 		_show_subtitle_text(line)
 
 
+func _setup_speed() -> void:
+	_speed_menu = PopupMenu.new()
+	_speed_menu.id_pressed.connect(_on_speed_menu_selected)
+	add_child(_speed_menu)
+	_speed_button.pressed.connect(_open_speed_menu)
+	_speed_button.gui_input.connect(_on_speed_button_gui_input)
+	_playback_speed = 1.0
+	_rebuild_speed_menu()
+	_update_speed_button()
+
+
+func _format_speed(rate: float) -> String:
+	var rounded: float = snappedf(rate, 0.01)
+	if is_equal_approx(rounded * 10.0, roundf(rounded * 10.0)):
+		return "%.1fx" % rounded
+	return "%.2fx" % rounded
+
+
+func _rebuild_speed_menu() -> void:
+	if _speed_menu == null:
+		return
+	_speed_menu.clear()
+	for i in range(SPEED_PRESETS.size()):
+		var rate: float = SPEED_PRESETS[i]
+		var label: String = _format_speed(rate) + ("（正常）" if is_equal_approx(rate, 1.0) else "")
+		_speed_menu.add_radio_check_item(label, i)
+		_speed_menu.set_item_checked(i, is_equal_approx(_playback_speed, rate))
+
+
+func _open_speed_menu() -> void:
+	if _speed_menu == null:
+		return
+	_update_speed_button()
+	_rebuild_speed_menu()
+	_speed_menu.reset_size()
+	var btn_rect: Rect2 = _speed_button.get_global_rect()
+	var menu_size: Vector2 = Vector2(_speed_menu.get_contents_minimum_size())
+	var pos := Vector2(btn_rect.position.x, maxf(8.0, btn_rect.position.y - menu_size.y - 6.0))
+	_speed_menu.position = Vector2i(roundi(pos.x), roundi(pos.y))
+	_speed_menu.popup()
+
+
+func _on_speed_menu_selected(id: int) -> void:
+	if id < 0 or id >= SPEED_PRESETS.size():
+		return
+	_set_playback_speed(SPEED_PRESETS[id])
+
+
+func _on_speed_button_gui_input(event: InputEvent) -> void:
+	if _media == null or _speed_button.disabled:
+		return
+	if event is InputEventMouseButton and event.pressed:
+		var mb: InputEventMouseButton = event
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_speed_button.accept_event()
+			_step_playback_speed(1)
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_speed_button.accept_event()
+			_step_playback_speed(-1)
+
+
+func _set_playback_speed(rate: float, announce: bool = true) -> void:
+	if _media == null:
+		return
+	_end_temp_speed_boost(false)
+	var target: float = clampf(snappedf(rate, 0.01), SPEED_MIN, SPEED_MAX)
+	var error: String = str(_media.set_speed(target))
+	if not error.is_empty():
+		_update_speed_button()
+		_show_notice("无法设置播放速度：" + error, true)
+		return
+	_playback_speed = target
+	_rebuild_speed_menu()
+	_update_speed_button()
+	if announce:
+		_show_notice("播放速度：%s" % _format_speed(_playback_speed))
+
+
+func _step_playback_speed(direction: int) -> void:
+	if _media == null or direction == 0:
+		return
+	var target: float = _playback_speed
+	if direction > 0:
+		var found := false
+		for rate in SPEED_PRESETS:
+			if rate > _playback_speed + 0.01:
+				target = rate
+				found = true
+				break
+		if not found:
+			target = minf(SPEED_MAX, _playback_speed + SPEED_STEP)
+	else:
+		var found := false
+		for i in range(SPEED_PRESETS.size() - 1, -1, -1):
+			var rate: float = SPEED_PRESETS[i]
+			if rate < _playback_speed - 0.01:
+				target = rate
+				found = true
+				break
+		if not found:
+			target = maxf(SPEED_MIN, _playback_speed - SPEED_STEP)
+	_set_playback_speed(target)
+
+
+func _start_temp_speed_boost() -> void:
+	if _media == null or _temp_speed_boost:
+		return
+	var boost_rate: float = maxf(TEMP_BOOST_SPEED, _playback_speed)
+	var error: String = str(_media.set_speed(boost_rate))
+	if not error.is_empty():
+		return
+	_temp_speed_boost = true
+	_update_speed_button()
+	_notice_version += 1
+	_notice.theme_type_variation = &"NoticePill"
+	_notice.text = "» %s 倍速播放中" % _format_speed(boost_rate)
+	_notice.show()
+
+
+func _end_temp_speed_boost(restore_media: bool = true) -> void:
+	_right_key_down = false
+	_right_hold_elapsed = 0.0
+	if not _temp_speed_boost:
+		return
+	_temp_speed_boost = false
+	if restore_media and _media != null:
+		_media.set_speed(_playback_speed)
+	_update_speed_button()
+	_notice_version += 1
+	_notice.hide()
+
+
+func _update_speed_button() -> void:
+	if _speed_button == null:
+		return
+	var compact: bool = _is_compact_layout()
+	var active_rate: float = maxf(TEMP_BOOST_SPEED, _playback_speed) if _temp_speed_boost else _playback_speed
+	var is_modified: bool = not is_equal_approx(active_rate, 1.0)
+	_speed_button.custom_minimum_size = Vector2(46 if compact else 0, 32)
+	_speed_button.set_pressed_no_signal(is_modified)
+	_speed_button.text = _format_speed(active_rate) if is_modified else ("1x" if compact else "倍速")
+	_speed_button.tooltip_text = "当前播放速度：%s（点击或滚轮调速，[ / ] 增减，\\ 重置 1.0x，长按 → 临时 2.0x）" % _format_speed(active_rate)
+
 
 func _play_selected(id: int, automatic: bool = false) -> void:
 	if _private or not _queue.paths.has(id):
@@ -1128,6 +1291,7 @@ func _update_queue_buttons() -> void:
 func _toggle_play() -> void:
 	_video_click_version += 1
 	if _state.get("loaded", false):
+		_end_temp_speed_boost()
 		_frame_stepping = false
 		_media.toggle_pause()
 		if not _private:
@@ -1190,6 +1354,14 @@ func _process(delta: float) -> void:
 	if _poll_elapsed >= 0.10:
 		_poll_elapsed = 0.0
 		_update_controls()
+	if _right_key_down:
+		var playing_now: bool = bool(_state.get("loaded", false)) and not bool(_state.get("paused", true))
+		if not playing_now:
+			_end_temp_speed_boost()
+		elif not _temp_speed_boost:
+			_right_hold_elapsed += delta
+			if _right_hold_elapsed >= TEMP_BOOST_HOLD_DELAY:
+				_start_temp_speed_boost()
 	if not _private and not _path.is_empty() and bool(_state.get("loaded", false)) and not bool(_state.get("paused", true)):
 		_state_save_elapsed += delta
 		if _state_save_elapsed >= PLAYBACK_STATE_SAVE_INTERVAL:
@@ -1395,6 +1567,7 @@ func _update_fullscreen_controls() -> void:
 	_update_decode_button()
 	_update_enhance_button()
 	_update_subtitle_button()
+	_update_speed_button()
 
 
 func _is_compact_layout() -> bool:
@@ -1535,16 +1708,38 @@ func _schedule_video_click_toggle(version: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if not event is InputEventKey or event.keycode != KEY_SPACE:
+	if not event is InputEventKey:
 		return
-	if not event.pressed:
+	var key_event: InputEventKey = event
+	if key_event.keycode == KEY_RIGHT:
+		if not key_event.pressed:
+			if _right_key_down or _temp_speed_boost:
+				_end_temp_speed_boost()
+				get_viewport().set_input_as_handled()
+			return
+		if _media == null or _has_modal_dialog_open() or key_event.ctrl_pressed or key_event.alt_pressed or key_event.meta_pressed:
+			return
+		var focused: Control = get_viewport().gui_get_focus_owner()
+		if focused != null and (focused is Range or focused is LineEdit or focused is TextEdit):
+			return
+		if _right_key_down:
+			get_viewport().set_input_as_handled()
+			return
+		if not key_event.echo and bool(_state.get("loaded", false)) and not bool(_state.get("paused", true)):
+			_right_key_down = true
+			_right_hold_elapsed = 0.0
+			get_viewport().set_input_as_handled()
+		return
+	if key_event.keycode != KEY_SPACE:
+		return
+	if not key_event.pressed:
 		_space_down = false
 	if _media == null or _has_modal_dialog_open():
 		return
 
 	# Keep both halves of the keystroke away from the focused button.
 	get_viewport().set_input_as_handled()
-	if not event.pressed or event.echo or _space_down:
+	if not key_event.pressed or key_event.echo or _space_down:
 		return
 	_space_down = true
 	if not _play_button.disabled:
@@ -1572,6 +1767,15 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			KEY_T:
 				if _media != null:
 					_open_subtitle_menu()
+			KEY_BRACKETLEFT:
+				if _media != null:
+					_step_playback_speed(-1)
+			KEY_BRACKETRIGHT:
+				if _media != null:
+					_step_playback_speed(1)
+			KEY_BACKSLASH, KEY_BACKSPACE:
+				if _media != null:
+					_set_playback_speed(1.0)
 			_:
 				return
 	else:

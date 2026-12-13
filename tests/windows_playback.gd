@@ -85,6 +85,9 @@ func _ready() -> void:
 	if not await _check_enhance_mode(app, media):
 		return
 
+	if not await _check_playback_speed(app, media):
+		return
+
 	if not _check_live_subtitles(app, media):
 		return
 
@@ -93,7 +96,7 @@ func _ready() -> void:
 
 	if not await _check_portrait_and_viewport_scaling(app, media):
 		return
-	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, enhance, live_subtitles, playlist and privacy.")
+	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, enhance, speed, live_subtitles, playlist and privacy.")
 	get_tree().quit()
 
 
@@ -257,6 +260,82 @@ func _check_enhance_mode(app: Control, media: Object) -> bool:
 		var tex: Texture2D = app.get("_texture")
 		if tex == null or tex.get_size().x <= 0.0 or tex.get_size().y <= 0.0:
 			return _fail_check("Video texture became invalid under enhance preset: " + target_mode)
+	return true
+
+
+func _check_playback_speed(app: Control, media: Object) -> bool:
+	var speed_button: Button = app.get_node("%Speed")
+	var notice: Label = app.get_node("%Notice")
+	var initial_snap: Dictionary = media.snapshot()
+	if not is_equal_approx(float(initial_snap.get("speed", 0.0)), 1.0) \
+			or speed_button.button_pressed or speed_button.text != "倍速":
+		return _fail_check("Playback speed should start at 1.0x: " + str(initial_snap))
+
+	var invalid_err: String = str(media.set_speed(-1.0))
+	if invalid_err.is_empty():
+		return _fail_check("Negative playback speed should return an error.")
+
+	# Test clamping and button state synchronization.
+	app.call("_set_playback_speed", 9.0, false)
+	if not is_equal_approx(float(media.snapshot().get("speed", 0.0)), 4.0) \
+			or not speed_button.button_pressed or speed_button.text != "4.0x":
+		return _fail_check("Upper speed clamp failed: " + str(media.snapshot()))
+	app.call("_set_playback_speed", 0.1, false)
+	if not is_equal_approx(float(media.snapshot().get("speed", 0.0)), 0.25) \
+			or speed_button.text != "0.25x":
+		return _fail_check("Lower speed clamp failed: " + str(media.snapshot()))
+
+	# Test keyboard shortcuts: reset (\), speed up (]), speed down ([).
+	var send_key := func(keycode: Key, pressed: bool) -> void:
+		var ev := InputEventKey.new()
+		ev.keycode = keycode
+		ev.pressed = pressed
+		get_window().push_input(ev)
+
+	app.get_node("%Play").grab_focus()
+	send_key.call(KEY_BACKSLASH, true)
+	send_key.call(KEY_BACKSLASH, false)
+	if not is_equal_approx(float(media.snapshot().get("speed", 0.0)), 1.0) \
+			or speed_button.button_pressed or speed_button.text != "倍速":
+		return _fail_check("Backslash shortcut did not reset playback speed to 1.0x.")
+
+	send_key.call(KEY_BRACKETRIGHT, true)
+	send_key.call(KEY_BRACKETRIGHT, false)
+	if not is_equal_approx(float(media.snapshot().get("speed", 0.0)), 1.25) \
+			or speed_button.text != "1.25x":
+		return _fail_check("Right bracket shortcut did not step speed up to 1.25x.")
+
+	send_key.call(KEY_BRACKETLEFT, true)
+	send_key.call(KEY_BRACKETLEFT, false)
+	if not is_equal_approx(float(media.snapshot().get("speed", 0.0)), 1.0):
+		return _fail_check("Left bracket shortcut did not step speed down to 1.0x.")
+
+	# Test holding Right Arrow for temporary 2.0x boost and restoring base speed on release.
+	app.call("_set_playback_speed", 1.25, false)
+	media.seek(0.2)
+	if bool(media.snapshot().get("paused", false)):
+		media.toggle_pause()
+	await get_tree().create_timer(0.15).timeout
+
+	send_key.call(KEY_RIGHT, true)
+	await get_tree().create_timer(0.42).timeout
+	var boosted_snap: Dictionary = media.snapshot()
+	if not bool(app.get("_temp_speed_boost")) \
+			or not is_equal_approx(float(boosted_snap.get("speed", 0.0)), 2.0) \
+			or speed_button.text != "2.0x" \
+			or not notice.visible or not ("2.0x" in notice.text):
+		send_key.call(KEY_RIGHT, false)
+		return _fail_check("Holding Right Arrow did not activate temporary 2.0x boost: " + str(boosted_snap))
+
+	send_key.call(KEY_RIGHT, false)
+	await get_tree().create_timer(0.08).timeout
+	var restored_snap: Dictionary = media.snapshot()
+	if bool(app.get("_temp_speed_boost")) \
+			or not is_equal_approx(float(restored_snap.get("speed", 0.0)), 1.25) \
+			or speed_button.text != "1.25x":
+		return _fail_check("Releasing Right Arrow did not restore base 1.25x speed: " + str(restored_snap))
+
+	app.call("_set_playback_speed", 1.0, false)
 	return true
 
 

@@ -165,6 +165,7 @@ static func create_icons() -> Dictionary:
 		"swdec": svg_icon(_svg_wrap(14, '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4"/><path d="M15 2v4"/><path d="M9 18v4"/><path d="M15 18v4"/><path d="M2 9h4"/><path d="M2 15h4"/><path d="M18 9h4"/><path d="M18 15h4"/><rect x="10" y="10" width="4" height="4" rx="0.6"/>', "1.7")),
 		"enhance": svg_icon(_svg_wrap(14, '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M18.5 3.5v3"/><path d="M17 5h3"/><path d="M5.5 17v3"/><path d="M4 18.5h3"/>', "1.7")),
 		"subtitle": svg_icon(_svg_wrap(14, '<rect x="3" y="5" width="18" height="14" rx="2.2"/><path d="M7 11.5h4"/><path d="M13 11.5h4"/><path d="M7 15h6"/><path d="M15 15h2"/>', "1.7")),
+		"speed": svg_icon(_svg_wrap(14, '<path d="M4.2 15.8A8.5 8.5 0 1 1 19.8 15.8"/><path d="M12 13l4.2-4.2"/><circle cx="12" cy="13" r="1.4" fill="#ffffff" stroke="none"/>', "1.7")),
 		"emblem_ice": svg_icon(
 			'<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 64 64" fill="none">'
 			+ '<rect x="2" y="2" width="60" height="60" rx="14" fill="#0B0F17" stroke="#253349" stroke-width="2.5"/>'

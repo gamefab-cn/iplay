@@ -883,6 +883,7 @@ class IplayMedia : public RefCounted {
     bool size_dirty = false;
     bool frame_dirty = false;
     String enhance_mode = "off";
+    double playback_speed = 1.0;
     std::vector<uint8_t> pixels;
     PackedByteArray rgba;
 
@@ -1028,6 +1029,7 @@ class IplayMedia : public RefCounted {
         size_dirty = false;
         frame_dirty = false;
         enhance_mode = "off";
+        playback_speed = 1.0;
     }
 
     String describe(int code) const {
@@ -1250,6 +1252,7 @@ class IplayMedia : public RefCounted {
             {"tone-mapping", "bt.2390"}, {"hdr-compute-peak", "no"}, {"deband", "no"},
             {"vd-lavc-threads", "0"},
             {"ao", silent ? "null" : "wasapi,null"}, {"audio-fallback-to-null", "yes"},
+            {"audio-pitch-correction", "yes"},
             {"hwdec", silent ? "no" : "auto-copy"}, {"load-unsafe-playlists", "no"},
             {"save-position-on-quit", "no"}, {"resume-playback", "no"}, {"autoload-files", "no"},
             {"load-scripts", "no"}, {"osc", "no"}, {"ytdl", "no"},
@@ -1351,6 +1354,7 @@ class IplayMedia : public RefCounted {
         size_dirty = false;
         frame_dirty = false;
         enhance_mode = "off";
+        playback_speed = 1.0;
         return {};
     }
 
@@ -1368,6 +1372,7 @@ protected:
         ClassDB::bind_method(D_METHOD("stop"), &IplayMedia::stop);
         ClassDB::bind_method(D_METHOD("toggle_pause"), &IplayMedia::toggle_pause);
         ClassDB::bind_method(D_METHOD("seek", "seconds"), &IplayMedia::seek);
+        ClassDB::bind_method(D_METHOD("set_speed", "rate"), &IplayMedia::set_speed);
         ClassDB::bind_method(D_METHOD("step_frame", "forward"), &IplayMedia::step_frame);
         ClassDB::bind_method(D_METHOD("set_hardware_decoding", "enabled"), &IplayMedia::set_hardware_decoding);
         ClassDB::bind_method(D_METHOD("set_enhance_mode", "mode"), &IplayMedia::set_enhance_mode);
@@ -1579,6 +1584,23 @@ public:
         }
     }
 
+    String set_speed(double rate) {
+        if (!player) {
+            return "播放内核未就绪。";
+        }
+        if (!std::isfinite(rate) || rate <= 0.0) {
+            return "无效的播放速度。";
+        }
+        const double clamped = std::clamp(rate, 0.25, 4.0);
+        const CharString speed_str = String::num(clamped, 2).utf8();
+        const int code = mpv_set_property_string_fn(player, "speed", speed_str.get_data());
+        if (code < 0) {
+            return describe(code);
+        }
+        playback_speed = clamped;
+        return {};
+    }
+
     String step_frame(bool forward) {
         if (!player || !loaded || number("width") <= 0.0) {
             return "当前没有可逐帧播放的视频。";
@@ -1697,6 +1719,7 @@ public:
         state["hwdec_fallback"] = hwdec_fallback;
         state["hwdec_generation"] = static_cast<int64_t>(decode_generation);
         state["enhance_mode"] = enhance_mode;
+        state["speed"] = loaded ? number("speed") : playback_speed;
         state["renderer"] = use_d3d12 ? String("d3d12") : (use_opengl ? String("opengl") : String("sw"));
         return state;
     }
