@@ -52,14 +52,14 @@ func _ready() -> void:
 	if media.snapshot().paused:
 		_fail("Space did not resume playback with the Play button focused.")
 		return
-	var previous_texture: ImageTexture = app.get("_texture")
+	var previous_texture: Texture2D = app.get("_texture")
 	media.seek(float(media.snapshot().duration) - 0.2)
 	var rewound: Dictionary
 	var first_frame_ready := false
 	for attempt in range(60):
 		await get_tree().create_timer(0.05).timeout
 		rewound = media.snapshot()
-		var current_texture: ImageTexture = app.get("_texture")
+		var current_texture: Texture2D = app.get("_texture")
 		if rewound.loaded and rewound.paused and absf(float(rewound.position)) <= 0.05 and current_texture != null and current_texture != previous_texture:
 			first_frame_ready = true
 			break

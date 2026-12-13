@@ -1249,6 +1249,7 @@ class IplayMedia : public RefCounted {
             {"correct-downscaling", "no"}, {"sigmoid-upscaling", "no"},
             {"tone-mapping", "bt.2390"}, {"hdr-compute-peak", "no"}, {"deband", "no"},
             {"vd-lavc-threads", "0"},
+            {"ao", silent ? "null" : "wasapi,null"}, {"audio-fallback-to-null", "yes"},
             {"hwdec", silent ? "no" : "auto-copy"}, {"load-unsafe-playlists", "no"},
             {"save-position-on-quit", "no"}, {"resume-playback", "no"}, {"autoload-files", "no"},
             {"load-scripts", "no"}, {"osc", "no"}, {"ytdl", "no"},
@@ -1263,9 +1264,6 @@ class IplayMedia : public RefCounted {
                 close();
                 return reason;
             }
-        }
-        if (silent) {
-            mpv_set_option_string_fn(player, "ao", "null");
         }
         int code = mpv_initialize_fn(player);
         if (code < 0) {

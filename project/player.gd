@@ -944,8 +944,8 @@ func _update_controls() -> void:
 	var pos: float = _state.get("position", 0.0)
 	_position.editable = ready and duration > 0.0 and _state.get("seekable", false)
 	if not _dragging:
-		_position.max_value = duration
-		_position.set_value_no_signal(pos)
+		_position.max_value = duration if duration > 0.0 else 1.0
+		_position.set_value_no_signal(pos if duration > 0.0 else 0.0)
 	_time.text = "%s / %s" % [_format_time(_position.value), _format_time(duration)]
 	_update_subtitle_caption(ready, pos, duration)
 	if not error.is_empty():
