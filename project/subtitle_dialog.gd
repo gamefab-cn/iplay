@@ -183,6 +183,7 @@ func _on_download_pressed() -> void:
 			"dest": target_dir.path_join(SubtitleModels.WHISPER_FILENAME),
 			"urls": SubtitleModels.WHISPER_URLS,
 			"min_bytes": SubtitleModels.WHISPER_MIN_BYTES,
+			"sha256": SubtitleModels.WHISPER_SHA256,
 		})
 	if SubtitleModels.resolve_translator_model(_config, _runtime_dir).is_empty():
 		_download_queue.append({
@@ -190,6 +191,7 @@ func _on_download_pressed() -> void:
 			"dest": target_dir.path_join(SubtitleModels.TRANSLATOR_FILENAME),
 			"urls": SubtitleModels.TRANSLATOR_URLS,
 			"min_bytes": SubtitleModels.TRANSLATOR_MIN_BYTES,
+			"sha256": SubtitleModels.TRANSLATOR_SHA256,
 		})
 	if _download_queue.is_empty():
 		_refresh_status()
@@ -208,7 +210,7 @@ func _start_next_task() -> void:
 		_downloading = false
 		set_process(false)
 		_progress_bar.value = 100.0
-		_progress_label.text = "全部离线模型下载完成，可立即开启离线实时翻译字幕。"
+		_progress_label.text = "全部离线模型下载并校验完成，可立即开启离线实时翻译字幕。"
 		_refresh_status()
 		models_updated.emit(_config.duplicate(true))
 		return
@@ -220,7 +222,7 @@ func _start_next_task() -> void:
 func _start_current_url() -> void:
 	var urls: Array = _current_task.get("urls", [])
 	if _current_url_index >= urls.size():
-		_cancel_download("下载失败（请检查网络连接，或手动导入本地模型文件）")
+		_cancel_download("下载或校验失败（请检查网络连接，或手动导入本地模型文件）")
 		return
 	var url: String = str(urls[_current_url_index])
 	var dest: String = str(_current_task.get("dest", ""))
@@ -228,8 +230,8 @@ func _start_current_url() -> void:
 	if FileAccess.file_exists(_partial_path):
 		DirAccess.remove_absolute(_partial_path)
 	_http.download_file = _partial_path
-	var source_hint := "镜像源" if _current_url_index == 0 else "官方源"
-	_progress_label.text = "正在下载 %s（%s）…" % [str(_current_task.get("label", "")), source_hint]
+	var source_hint: String = SubtitleModels.url_source_label(url)
+	_progress_label.text = "正在从 %s 下载 %s…" % [source_hint, str(_current_task.get("label", ""))]
 	_progress_bar.value = 0.0
 	var err: int = _http.request(url)
 	if err != OK:
@@ -261,8 +263,14 @@ func _on_download_completed(result: int, response_code: int, _headers: PackedStr
 		return
 	var dest: String = str(_current_task.get("dest", ""))
 	var min_bytes: int = int(_current_task.get("min_bytes", 1024))
+	var expected_sha256: String = str(_current_task.get("sha256", "")).strip_edges().to_lower()
 	var ok: bool = result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300 \
 			and SubtitleModels.file_size_bytes(_partial_path) >= min_bytes
+	if ok and not expected_sha256.is_empty():
+		_progress_label.text = "正在校验 %s 的 SHA256…" % str(_current_task.get("label", ""))
+		var actual_sha256: String = SubtitleModels.compute_file_sha256(_partial_path)
+		if actual_sha256 != expected_sha256:
+			ok = false
 	if not ok:
 		if FileAccess.file_exists(_partial_path):
 			DirAccess.remove_absolute(_partial_path)

@@ -5,7 +5,9 @@ const CONFIG_PATH := "user://subtitle-config.json"
 const WHISPER_FILENAME := "ggml-base.bin"
 const WHISPER_APPROX_MB := 148
 const WHISPER_MIN_BYTES := 20 * 1024 * 1024
+const WHISPER_SHA256 := "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
 const WHISPER_URLS := [
+	"https://www.modelscope.cn/models/timeless/whispercpp/resolve/master/ggml-base.bin",
 	"https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
 	"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
 ]
@@ -13,7 +15,9 @@ const WHISPER_URLS := [
 const TRANSLATOR_FILENAME := "qwen2.5-0.5b-instruct-q4_k_m.gguf"
 const TRANSLATOR_APPROX_MB := 491
 const TRANSLATOR_MIN_BYTES := 100 * 1024 * 1024
+const TRANSLATOR_SHA256 := "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
 const TRANSLATOR_URLS := [
+	"https://www.modelscope.cn/models/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/master/qwen2.5-0.5b-instruct-q4_k_m.gguf",
 	"https://hf-mirror.com/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
 	"https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
 ]
@@ -186,3 +190,30 @@ static func format_size_mb(bytes: int) -> String:
 	if bytes <= 0:
 		return "0 MB"
 	return "%.1f MB" % (float(bytes) / (1024.0 * 1024.0))
+
+
+static func url_source_label(url: String) -> String:
+	if "modelscope.cn" in url:
+		return "魔搭社区"
+	if "hf-mirror.com" in url:
+		return "HF 镜像源"
+	return "HuggingFace 官方源"
+
+
+static func compute_file_sha256(path: String) -> String:
+	if path.is_empty() or not FileAccess.file_exists(path):
+		return ""
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var ctx := HashingContext.new()
+	if ctx.start(HashingContext.HASH_SHA256) != OK:
+		f.close()
+		return ""
+	while not f.eof_reached():
+		var chunk: PackedByteArray = f.get_buffer(1024 * 1024)
+		if chunk.is_empty():
+			break
+		ctx.update(chunk)
+	f.close()
+	return ctx.finish().hex_encode().to_lower()

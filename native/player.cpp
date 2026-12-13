@@ -172,6 +172,7 @@ struct GlProcs {
     void(APIENTRY *BindFramebuffer)(GLenum, GLuint) = nullptr;
     void(APIENTRY *FramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint) = nullptr;
     GLenum(APIENTRY *CheckFramebufferStatus)(GLenum) = nullptr;
+    void(APIENTRY *Flush)() = nullptr;
 
     void *lookup(const char *name) const {
         if (!name) {
@@ -249,7 +250,8 @@ struct GlProcs {
                 load_fn(DeleteFramebuffers, "glDeleteFramebuffers") &&
                 load_fn(BindFramebuffer, "glBindFramebuffer") &&
                 load_fn(FramebufferTexture2D, "glFramebufferTexture2D") &&
-                load_fn(CheckFramebufferStatus, "glCheckFramebufferStatus");
+                load_fn(CheckFramebufferStatus, "glCheckFramebufferStatus") &&
+                load_fn(Flush, "glFlush");
     }
 
     bool init() {
@@ -314,6 +316,7 @@ struct D3D12Interop {
     ID3D12Resource *d3d12_tex = nullptr;
     HANDLE tex_shared_handle = nullptr;
     ID3D11Texture2D *d3d11_tex = nullptr;
+    ID3D11Texture2D *d3d11_local_tex = nullptr;
     GLuint gl_tex = 0;
     HANDLE gl_dx_tex = nullptr;
     int tex_w = 0;
@@ -497,6 +500,10 @@ struct D3D12Interop {
             }
             gl_tex = 0;
         }
+        if (d3d11_local_tex) {
+            d3d11_local_tex->Release();
+            d3d11_local_tex = nullptr;
+        }
         if (d3d11_tex) {
             d3d11_tex->Release();
             d3d11_tex = nullptr;
@@ -522,10 +529,10 @@ struct D3D12Interop {
     }
 
     int64_t ensure_texture(const GlProcs &gl, int width, int height) {
-        if (!d3d12_device || !d3d11_device1 || !gl_dx_device || width < 2 || height < 2) {
+        if (!d3d12_device || !d3d11_device || !d3d11_device1 || !gl_dx_device || width < 2 || height < 2) {
             return 0;
         }
-        if (d3d12_tex && gl_dx_tex && tex_w == width && tex_h == height) {
+        if (d3d12_tex && d3d11_tex && d3d11_local_tex && gl_dx_tex && tex_w == width && tex_h == height) {
             return reinterpret_cast<int64_t>(d3d12_tex);
         }
         if (!make_current(gl)) {
@@ -566,13 +573,30 @@ struct D3D12Interop {
             release_texture(gl, false);
             return 0;
         }
+
+        // Register a native local D3D11 texture with WGL_NV_DX_interop2 (widely supported across
+        // NVIDIA/AMD/Intel drivers), then GPU-copy it into the D3D12-shared D3D11 texture.
+        D3D11_TEXTURE2D_DESC local_desc{};
+        local_desc.Width = static_cast<UINT>(width);
+        local_desc.Height = static_cast<UINT>(height);
+        local_desc.MipLevels = 1;
+        local_desc.ArraySize = 1;
+        local_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        local_desc.SampleDesc.Count = 1;
+        local_desc.Usage = D3D11_USAGE_DEFAULT;
+        local_desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(d3d11_device->CreateTexture2D(&local_desc, nullptr, &d3d11_local_tex)) || !d3d11_local_tex) {
+            release_texture(gl, false);
+            return 0;
+        }
+
         gl.GenTextures(1, &gl_tex);
         if (gl_tex == 0) {
             release_texture(gl, false);
             return 0;
         }
         gl_dx_tex = wglDXRegisterObjectNV(
-                gl_dx_device, d3d11_tex, gl_tex, IPLAY_GL_TEXTURE_2D,
+                gl_dx_device, d3d11_local_tex, gl_tex, IPLAY_GL_TEXTURE_2D,
                 IPLAY_WGL_ACCESS_WRITE_DISCARD_NV);
         if (!gl_dx_tex) {
             release_texture(gl, false);
@@ -581,6 +605,37 @@ struct D3D12Interop {
         tex_w = width;
         tex_h = height;
         return reinterpret_cast<int64_t>(d3d12_tex);
+    }
+
+    bool probe(const GlProcs &gl, GLuint fbo) {
+        if (fbo == 0 || ensure_texture(gl, 64, 64) == 0) {
+            return false;
+        }
+        bool ok = false;
+        if (make_current(gl) && wglDXLockObjectsNV(gl_dx_device, 1, &gl_dx_tex)) {
+            gl.BindFramebuffer(IPLAY_GL_FRAMEBUFFER, fbo);
+            gl.FramebufferTexture2D(IPLAY_GL_FRAMEBUFFER, IPLAY_GL_COLOR_ATTACHMENT0,
+                    IPLAY_GL_TEXTURE_2D, gl_tex, 0);
+            ok = gl.CheckFramebufferStatus(IPLAY_GL_FRAMEBUFFER) == IPLAY_GL_FRAMEBUFFER_COMPLETE;
+            gl.FramebufferTexture2D(IPLAY_GL_FRAMEBUFFER, IPLAY_GL_COLOR_ATTACHMENT0,
+                    IPLAY_GL_TEXTURE_2D, 0, 0);
+            gl.BindFramebuffer(IPLAY_GL_FRAMEBUFFER, 0);
+            gl.Flush();
+            wglDXUnlockObjectsNV(gl_dx_device, 1, &gl_dx_tex);
+            if (ok && d3d11_ctx && d3d11_tex && d3d11_local_tex) {
+                d3d11_ctx->CopyResource(d3d11_tex, d3d11_local_tex);
+                sync_to_d3d12();
+            }
+        }
+        release_texture(gl, false);
+        return ok;
+    }
+
+    void copy_and_sync_to_d3d12() {
+        if (d3d11_ctx && d3d11_tex && d3d11_local_tex) {
+            d3d11_ctx->CopyResource(d3d11_tex, d3d11_local_tex);
+        }
+        sync_to_d3d12();
     }
 
     void sync_to_d3d12() {
@@ -1237,9 +1292,13 @@ class IplayMedia : public RefCounted {
                 };
                 if (mpv_render_context_create_fn(&renderer, player, params) >= 0 && renderer != nullptr) {
                     gl.GenFramebuffers(1, &gl_fbo);
-                    if (gl_fbo != 0) {
+                    if (gl_fbo != 0 && d3d12.probe(gl, gl_fbo)) {
                         use_d3d12 = true;
                     } else {
+                        if (gl_fbo != 0) {
+                            gl.DeleteFramebuffers(1, &gl_fbo);
+                            gl_fbo = 0;
+                        }
                         mpv_render_context_free_fn(renderer);
                         renderer = nullptr;
                         d3d12.shutdown(gl);
@@ -1711,11 +1770,12 @@ public:
         gl.FramebufferTexture2D(IPLAY_GL_FRAMEBUFFER, IPLAY_GL_COLOR_ATTACHMENT0,
                 IPLAY_GL_TEXTURE_2D, 0, 0);
         gl.BindFramebuffer(IPLAY_GL_FRAMEBUFFER, 0);
+        gl.Flush();
         d3d12.wglDXUnlockObjectsNV(d3d12.gl_dx_device, 1, &d3d12.gl_dx_tex);
         if (code < 0) {
             return false;
         }
-        d3d12.sync_to_d3d12();
+        d3d12.copy_and_sync_to_d3d12();
         render_width = target_w;
         render_height = target_h;
         size_dirty = false;

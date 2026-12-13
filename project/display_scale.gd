@@ -34,11 +34,12 @@ static func detect_scale(window: Window) -> float:
 	var screen: int = resolve_screen(window)
 	if screen < 0:
 		return 1.0
-	var raw: float = DisplayServer.screen_get_scale(screen)
-	if not is_finite(raw) or raw <= 0.0:
-		var dpi: int = DisplayServer.screen_get_dpi(screen)
-		raw = float(dpi) / 96.0 if dpi > 0 else 1.0
-	return normalize_scale(raw)
+	var scale_val: float = DisplayServer.screen_get_scale(screen)
+	if not is_finite(scale_val) or scale_val <= 0.0:
+		scale_val = 1.0
+	var dpi: int = DisplayServer.screen_get_dpi(screen)
+	var dpi_scale: float = float(dpi) / 96.0 if dpi > 0 else 1.0
+	return normalize_scale(maxf(scale_val, dpi_scale))
 
 
 static func scaled_min_size(scale: float, usable_size: Vector2i = Vector2i.ZERO, decor_size: Vector2i = Vector2i.ZERO) -> Vector2i:

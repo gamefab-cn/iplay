@@ -125,21 +125,18 @@ func _ready() -> void:
 	if headless:
 		error = media.start(runtime_dir, true)
 	else:
-		var rd: RenderingDevice = RenderingServer.get_rendering_device()
-		if rd != null:
-			var d3d12_dev: int = int(rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_LOGICAL_DEVICE, RID(), 0))
-			var d3d12_queue: int = int(rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_COMMAND_QUEUE, RID(), 0))
-			if RenderingServer.is_on_render_thread():
-				error = media.start_d3d12(runtime_dir, false, d3d12_dev, d3d12_queue)
-			else:
-				var result: Array = [""]
-				RenderingServer.call_on_render_thread(func() -> void: result[0] = media.start_d3d12(runtime_dir, false, d3d12_dev, d3d12_queue))
-				error = str(result[0])
-		elif RenderingServer.is_on_render_thread():
-			error = media.start(runtime_dir, false)
+		var start_on_render := func() -> String:
+			var rd: RenderingDevice = RenderingServer.get_rendering_device()
+			if rd != null:
+				var d3d12_dev: int = int(rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_LOGICAL_DEVICE, RID(), 0))
+				var d3d12_queue: int = int(rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_COMMAND_QUEUE, RID(), 0))
+				return media.start_d3d12(runtime_dir, false, d3d12_dev, d3d12_queue)
+			return media.start(runtime_dir, false)
+		if RenderingServer.is_on_render_thread():
+			error = str(start_on_render.call())
 		else:
 			var result: Array = [""]
-			RenderingServer.call_on_render_thread(func() -> void: result[0] = media.start(runtime_dir, false))
+			RenderingServer.call_on_render_thread(func() -> void: result[0] = start_on_render.call())
 			error = str(result[0])
 	if not error.is_empty():
 		_show_startup_error(error)
@@ -896,6 +893,7 @@ func _process(delta: float) -> void:
 					_picture.texture = _texture
 					_update_video_tools()
 				RenderingServer.call_on_render_thread(_render_d3d12_on_render_thread.bind(_media, target.x, target.y))
+				_picture.queue_redraw()
 		elif bool(_media.is_opengl()):
 			var target: Vector2i = _media.prepare_gl_frame()
 			if target.x > 0 and target.y > 0:
@@ -907,6 +905,7 @@ func _process(delta: float) -> void:
 				var tex_id: int = RenderingServer.texture_get_native_handle(_texture.get_rid())
 				if tex_id > 0:
 					RenderingServer.call_on_render_thread(_media.render_gl_frame.bind(tex_id, target.x, target.y))
+					_picture.queue_redraw()
 		else:
 			var image: Image = _media.next_frame()
 			if image != null:

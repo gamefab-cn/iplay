@@ -296,13 +296,13 @@ static func build_theme(icons: Dictionary) -> Theme:
 
 	# PanelContainer Variations
 	theme.set_type_variation(&"VideoViewport", &"PanelContainer")
-	theme.set_stylebox("panel", "VideoViewport", flat(BG_STAGE, 12, BORDER, 1))
+	theme.set_stylebox("panel", "VideoViewport", flat(BG_STAGE, 0))
 
 	theme.set_type_variation(&"VideoViewportPrivate", &"PanelContainer")
-	theme.set_stylebox("panel", "VideoViewportPrivate", flat(BG_STAGE, 12, PRIVACY_BORDER, 1))
+	theme.set_stylebox("panel", "VideoViewportPrivate", flat(BG_STAGE, 0))
 
 	theme.set_type_variation(&"ControlDeck", &"PanelContainer")
-	theme.set_stylebox("panel", "ControlDeck", flat(BG_SURFACE, 12, BORDER, 1, 14.0, 10.0, 14.0, 11.0))
+	theme.set_stylebox("panel", "ControlDeck", flat(Color(0, 0, 0, 0), 0, Color(0, 0, 0, 0), 0, 0.0, 2.0, 0.0, 0.0))
 
 	theme.set_type_variation(&"QueueCard", &"PanelContainer")
 	theme.set_stylebox("panel", "QueueCard", flat(BG_SURFACE, 12, BORDER, 1, 12.0, 12.0, 12.0, 12.0))
