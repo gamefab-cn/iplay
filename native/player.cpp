@@ -3,6 +3,7 @@
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/godot.hpp>
+#include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
@@ -884,6 +885,12 @@ class IplayMedia : public RefCounted {
     bool frame_dirty = false;
     String enhance_mode = "off";
     double playback_speed = 1.0;
+    double volume_level = 100.0;
+    bool mute_enabled = false;
+    String aspect_mode = "auto";
+    int video_rotate = 0;
+    bool video_flip_h = false;
+    double sub_delay = 0.0;
     std::vector<uint8_t> pixels;
     PackedByteArray rgba;
 
@@ -1030,6 +1037,12 @@ class IplayMedia : public RefCounted {
         frame_dirty = false;
         enhance_mode = "off";
         playback_speed = 1.0;
+        volume_level = 100.0;
+        mute_enabled = false;
+        aspect_mode = "auto";
+        video_rotate = 0;
+        video_flip_h = false;
+        sub_delay = 0.0;
     }
 
     String describe(int code) const {
@@ -1252,7 +1265,7 @@ class IplayMedia : public RefCounted {
             {"tone-mapping", "bt.2390"}, {"hdr-compute-peak", "no"}, {"deband", "no"},
             {"vd-lavc-threads", "0"},
             {"ao", silent ? "null" : "wasapi,null"}, {"audio-fallback-to-null", "yes"},
-            {"audio-pitch-correction", "yes"},
+            {"audio-pitch-correction", "yes"}, {"volume-max", "200"},
             {"hwdec", silent ? "no" : "auto-copy"}, {"load-unsafe-playlists", "no"},
             {"save-position-on-quit", "no"}, {"resume-playback", "no"}, {"autoload-files", "no"},
             {"load-scripts", "no"}, {"osc", "no"}, {"ytdl", "no"},
@@ -1355,6 +1368,12 @@ class IplayMedia : public RefCounted {
         frame_dirty = false;
         enhance_mode = "off";
         playback_speed = 1.0;
+        volume_level = 100.0;
+        mute_enabled = false;
+        aspect_mode = "auto";
+        video_rotate = 0;
+        video_flip_h = false;
+        sub_delay = 0.0;
         return {};
     }
 
@@ -1373,6 +1392,17 @@ protected:
         ClassDB::bind_method(D_METHOD("toggle_pause"), &IplayMedia::toggle_pause);
         ClassDB::bind_method(D_METHOD("seek", "seconds"), &IplayMedia::seek);
         ClassDB::bind_method(D_METHOD("set_speed", "rate"), &IplayMedia::set_speed);
+        ClassDB::bind_method(D_METHOD("set_volume", "percent"), &IplayMedia::set_volume);
+        ClassDB::bind_method(D_METHOD("set_mute", "muted"), &IplayMedia::set_mute);
+        ClassDB::bind_method(D_METHOD("set_aspect_mode", "mode"), &IplayMedia::set_aspect_mode);
+        ClassDB::bind_method(D_METHOD("set_video_rotate", "degrees"), &IplayMedia::set_video_rotate);
+        ClassDB::bind_method(D_METHOD("set_video_flip_h", "enabled"), &IplayMedia::set_video_flip_h);
+        ClassDB::bind_method(D_METHOD("get_tracks"), &IplayMedia::get_tracks);
+        ClassDB::bind_method(D_METHOD("set_audio_track", "id"), &IplayMedia::set_audio_track);
+        ClassDB::bind_method(D_METHOD("set_subtitle_track", "id"), &IplayMedia::set_subtitle_track);
+        ClassDB::bind_method(D_METHOD("add_subtitle_file", "path"), &IplayMedia::add_subtitle_file);
+        ClassDB::bind_method(D_METHOD("set_subtitle_delay", "seconds"), &IplayMedia::set_subtitle_delay);
+        ClassDB::bind_method(D_METHOD("get_media_info"), &IplayMedia::get_media_info);
         ClassDB::bind_method(D_METHOD("step_frame", "forward"), &IplayMedia::step_frame);
         ClassDB::bind_method(D_METHOD("set_hardware_decoding", "enabled"), &IplayMedia::set_hardware_decoding);
         ClassDB::bind_method(D_METHOD("set_enhance_mode", "mode"), &IplayMedia::set_enhance_mode);
@@ -1601,6 +1631,271 @@ public:
         return {};
     }
 
+    String set_volume(double percent) {
+        if (!player) {
+            return "播放内核未就绪。";
+        }
+        if (!std::isfinite(percent)) {
+            return "无效的音量值。";
+        }
+        const double clamped = std::clamp(percent, 0.0, 200.0);
+        const CharString vol_str = String::num(clamped, 1).utf8();
+        const int code = mpv_set_property_string_fn(player, "volume", vol_str.get_data());
+        if (code < 0) {
+            return describe(code);
+        }
+        volume_level = clamped;
+        return {};
+    }
+
+    String set_mute(bool muted) {
+        if (!player) {
+            return "播放内核未就绪。";
+        }
+        const int code = mpv_set_property_string_fn(player, "mute", muted ? "yes" : "no");
+        if (code < 0) {
+            return describe(code);
+        }
+        mute_enabled = muted;
+        return {};
+    }
+
+    String set_aspect_mode(const String &mode) {
+        if (!player) {
+            return "播放内核未就绪。";
+        }
+        const char *aspect_val = "-1";
+        const char *panscan_val = "0";
+        if (mode == "auto") {
+            aspect_val = "-1";
+            panscan_val = "0";
+        } else if (mode == "16:9") {
+            aspect_val = "16:9";
+        } else if (mode == "21:9") {
+            aspect_val = "21:9";
+        } else if (mode == "4:3") {
+            aspect_val = "4:3";
+        } else if (mode == "fill") {
+            aspect_val = "-1";
+            panscan_val = "1.0";
+        } else {
+            return "不支持的画面比例模式。";
+        }
+        int code = mpv_set_property_string_fn(player, "video-aspect-override", aspect_val);
+        if (code < 0) {
+            return describe(code);
+        }
+        code = mpv_set_property_string_fn(player, "panscan", panscan_val);
+        if (code < 0) {
+            return describe(code);
+        }
+        aspect_mode = mode;
+        frame_dirty = true;
+        return {};
+    }
+
+    String set_video_rotate(int degrees) {
+        if (!player) {
+            return "播放内核未就绪。";
+        }
+        const int normalized = ((degrees % 360) + 360) % 360;
+        if (normalized != 0 && normalized != 90 && normalized != 180 && normalized != 270) {
+            return "旋转角度仅支持 0、90、180、270。";
+        }
+        const CharString rot_str = String::num_int64(normalized).utf8();
+        const int code = mpv_set_property_string_fn(player, "video-rotate", rot_str.get_data());
+        if (code < 0) {
+            return describe(code);
+        }
+        video_rotate = normalized;
+        frame_dirty = true;
+        return {};
+    }
+
+    String apply_vf_chain(const String &mode, bool flip_h) {
+        std::string vf;
+        if (!is_gpu_renderer()) {
+            if (mode == "clear") {
+                vf = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,cas=strength=0.45:planes=1]";
+            } else if (mode == "cinema") {
+                vf = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,lutyuv=y=clip((val-(minval+maxval)/2)*1.08+(minval+maxval)/2),hue=s=1.12,cas=strength=0.50:planes=1]";
+            } else if (mode == "super") {
+                vf = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,cas=strength=0.65:planes=1]";
+            } else if (mode == "soft") {
+                vf = "lavfi=[deband=1thr=0.024:2thr=0.024:3thr=0.024:range=16:blur=1,hue=s=0.92:b=-0.15]";
+            } else if (mode != "off") {
+                return "不支持的画质增强模式。";
+            }
+        }
+        if (flip_h) {
+            if (!vf.empty()) {
+                vf += ",";
+            }
+            vf += "hflip";
+        }
+        const int code = mpv_set_property_string_fn(player, "vf", vf.c_str());
+        if (code < 0) {
+            return describe(code);
+        }
+        return {};
+    }
+
+    String set_video_flip_h(bool enabled) {
+        if (!player) {
+            return "播放内核未就绪。";
+        }
+        const String err = apply_vf_chain(enhance_mode, enabled);
+        if (!err.is_empty()) {
+            return err;
+        }
+        video_flip_h = enabled;
+        frame_dirty = true;
+        return {};
+    }
+
+    Array get_tracks() {
+        Array tracks;
+        if (!player || !loaded) {
+            return tracks;
+        }
+        mpv_node node{};
+        if (mpv_get_property_fn(player, "track-list", MPV_FORMAT_NODE, &node) < 0) {
+            return tracks;
+        }
+        if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
+            const mpv_node_list &arr = *node.u.list;
+            for (int i = 0; i < arr.num; ++i) {
+                const mpv_node &item = arr.values[i];
+                if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list) {
+                    continue;
+                }
+                const mpv_node_list &map = *item.u.list;
+                String type;
+                int64_t id = 0;
+                String title;
+                String lang;
+                String codec;
+                bool selected = false;
+                bool external = false;
+                for (int k = 0; k < map.num; ++k) {
+                    const char *key = map.keys[k];
+                    const mpv_node &val = map.values[k];
+                    if (std::strcmp(key, "type") == 0 && val.format == MPV_FORMAT_STRING && val.u.string) {
+                        type = String::utf8(val.u.string);
+                    } else if (std::strcmp(key, "id") == 0 && val.format == MPV_FORMAT_INT64) {
+                        id = val.u.int64;
+                    } else if (std::strcmp(key, "title") == 0 && val.format == MPV_FORMAT_STRING && val.u.string) {
+                        title = String::utf8(val.u.string);
+                    } else if (std::strcmp(key, "lang") == 0 && val.format == MPV_FORMAT_STRING && val.u.string) {
+                        lang = String::utf8(val.u.string);
+                    } else if (std::strcmp(key, "codec") == 0 && val.format == MPV_FORMAT_STRING && val.u.string) {
+                        codec = String::utf8(val.u.string);
+                    } else if (std::strcmp(key, "selected") == 0 && val.format == MPV_FORMAT_FLAG) {
+                        selected = val.u.flag != 0;
+                    } else if (std::strcmp(key, "external") == 0 && val.format == MPV_FORMAT_FLAG) {
+                        external = val.u.flag != 0;
+                    }
+                }
+                if (type == "audio" || type == "sub") {
+                    Dictionary entry;
+                    entry["type"] = type;
+                    entry["id"] = id;
+                    entry["title"] = title;
+                    entry["lang"] = lang;
+                    entry["codec"] = codec;
+                    entry["selected"] = selected;
+                    entry["external"] = external;
+                    tracks.append(entry);
+                }
+            }
+        }
+        mpv_free_node_contents_fn(&node);
+        return tracks;
+    }
+
+    String set_audio_track(int64_t id) {
+        if (!player) {
+            return "播放内核未就绪。";
+        }
+        const CharString val = (id <= 0 ? String("no") : String::num_int64(id)).utf8();
+        const int code = mpv_set_property_string_fn(player, "aid", val.get_data());
+        return code < 0 ? describe(code) : String();
+    }
+
+    String set_subtitle_track(int64_t id) {
+        if (!player) {
+            return "播放内核未就绪。";
+        }
+        const CharString val = (id <= 0 ? String("no") : String::num_int64(id)).utf8();
+        const int code = mpv_set_property_string_fn(player, "sid", val.get_data());
+        if (code < 0) {
+            return describe(code);
+        }
+        frame_dirty = true;
+        return {};
+    }
+
+    String add_subtitle_file(const String &path) {
+        if (!player || !loaded) {
+            return "当前没有正在播放的媒体。";
+        }
+        if (path.is_empty() || !FileAccess::file_exists(path)) {
+            return "找不到字幕文件。";
+        }
+        const CharString utf8 = path.utf8();
+        const char *args[] = {"sub-add", utf8.get_data(), "select", nullptr};
+        const int code = mpv_command_fn(player, args);
+        if (code < 0) {
+            return describe(code);
+        }
+        frame_dirty = true;
+        return {};
+    }
+
+    String set_subtitle_delay(double seconds) {
+        if (!player) {
+            return "播放内核未就绪。";
+        }
+        if (!std::isfinite(seconds)) {
+            return "无效的字幕延迟值。";
+        }
+        const double clamped = std::clamp(seconds, -30.0, 30.0);
+        const CharString delay_str = String::num(clamped, 2).utf8();
+        const int code = mpv_set_property_string_fn(player, "sub-delay", delay_str.get_data());
+        if (code < 0) {
+            return describe(code);
+        }
+        sub_delay = clamped;
+        return {};
+    }
+
+    Dictionary get_media_info() {
+        Dictionary info;
+        if (!player || !loaded) {
+            return info;
+        }
+        info["video_codec"] = text("video-codec");
+        info["width"] = static_cast<int64_t>(std::llround(number("width")));
+        info["height"] = static_cast<int64_t>(std::llround(number("height")));
+        const double container_fps = number("container-fps");
+        const double est_fps = number("estimated-vf-fps");
+        info["fps"] = container_fps > 0.0 ? container_fps : est_fps;
+        info["video_bitrate"] = integer("video-bitrate");
+        info["pixel_format"] = text("video-params/pixelformat");
+        info["primaries"] = text("video-params/primaries");
+        info["gamma"] = text("video-params/gamma");
+        info["audio_codec"] = text("audio-codec-name");
+        info["audio_samplerate"] = integer("audio-params/samplerate");
+        info["audio_channels"] = integer("audio-params/channel-count");
+        info["audio_bitrate"] = integer("audio-bitrate");
+        info["hwdec_current"] = text("hwdec-current");
+        info["video_drops"] = integer("frame-drop-count");
+        info["duration"] = number("duration");
+        info["file_size"] = integer("file-size");
+        info["renderer"] = use_d3d12 ? String("Direct3D 12") : (use_opengl ? String("OpenGL") : String("软件渲染"));
+        return info;
+    }
+
     String step_frame(bool forward) {
         if (!player || !loaded || number("width") <= 0.0) {
             return "当前没有可逐帧播放的视频。";
@@ -1643,23 +1938,9 @@ public:
             return {};
         }
 
-        const char *vf_spec = nullptr;
-        if (mode == "off") {
-            vf_spec = "";
-        } else if (mode == "clear") {
-            vf_spec = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,cas=strength=0.45:planes=1]";
-        } else if (mode == "cinema") {
-            vf_spec = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,lutyuv=y=clip((val-(minval+maxval)/2)*1.08+(minval+maxval)/2),hue=s=1.12,cas=strength=0.50:planes=1]";
-        } else if (mode == "super") {
-            vf_spec = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,cas=strength=0.65:planes=1]";
-        } else if (mode == "soft") {
-            vf_spec = "lavfi=[deband=1thr=0.024:2thr=0.024:3thr=0.024:range=16:blur=1,hue=s=0.92:b=-0.15]";
-        } else {
-            return "不支持的画质增强模式。";
-        }
-        const int code = mpv_set_property_string_fn(player, "vf", vf_spec);
-        if (code < 0) {
-            return describe(code);
+        const String err = apply_vf_chain(mode, video_flip_h);
+        if (!err.is_empty()) {
+            return err;
         }
         enhance_mode = mode;
         frame_dirty = true;
@@ -1720,6 +2001,12 @@ public:
         state["hwdec_generation"] = static_cast<int64_t>(decode_generation);
         state["enhance_mode"] = enhance_mode;
         state["speed"] = loaded ? number("speed") : playback_speed;
+        state["volume"] = player ? number("volume") : volume_level;
+        state["mute"] = player ? flag("mute") : mute_enabled;
+        state["aspect_mode"] = aspect_mode;
+        state["video_rotate"] = video_rotate;
+        state["video_flip_h"] = video_flip_h;
+        state["sub_delay"] = loaded ? number("sub-delay") : sub_delay;
         state["renderer"] = use_d3d12 ? String("d3d12") : (use_opengl ? String("opengl") : String("sw"));
         return state;
     }

@@ -88,6 +88,9 @@ func _ready() -> void:
 	if not await _check_playback_speed(app, media):
 		return
 
+	if not await _check_context_menu_extensions(app, media):
+		return
+
 	if not _check_live_subtitles(app, media):
 		return
 
@@ -96,7 +99,7 @@ func _ready() -> void:
 
 	if not await _check_portrait_and_viewport_scaling(app, media):
 		return
-	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, enhance, speed, live_subtitles, playlist and privacy.")
+	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, enhance, speed, context_menu, live_subtitles, playlist and privacy.")
 	get_tree().quit()
 
 
@@ -339,6 +342,102 @@ func _check_playback_speed(app: Control, media: Object) -> bool:
 		return _fail_check("Releasing Right Arrow did not restore base 1.25x speed: " + str(restored_snap))
 
 	app.call("_set_playback_speed", 1.0, false)
+	return true
+
+
+func _check_context_menu_extensions(app: Control, media: Object) -> bool:
+	# 1. Aspect ratio, fill crop, rotation, horizontal flip, and reset.
+	app.call("_set_aspect_mode", "16:9", "16:9", false)
+	if str(media.snapshot().get("aspect_mode", "")) != "16:9":
+		return _fail_check("Failed to switch aspect mode to 16:9.")
+	app.call("_set_aspect_mode", "fill", "fill", false)
+	if str(media.snapshot().get("aspect_mode", "")) != "fill":
+		return _fail_check("Failed to switch aspect mode to fill.")
+	app.call("_set_video_rotate", 90, false)
+	if int(media.snapshot().get("video_rotate", -1)) != 90:
+		return _fail_check("Failed to rotate video to 90 degrees.")
+	app.call("_set_video_flip_h", true, false)
+	await get_tree().create_timer(0.15).timeout
+	if not bool(media.snapshot().get("video_flip_h", false)) or not bool(media.snapshot().get("loaded", false)):
+		return _fail_check("Horizontal flip broke playback state.")
+	app.call("_reset_video_transform")
+	var reset_snap: Dictionary = media.snapshot()
+	if str(reset_snap.get("aspect_mode", "")) != "auto" or int(reset_snap.get("video_rotate", -1)) != 0 or bool(reset_snap.get("video_flip_h", true)):
+		return _fail_check("Resetting video transform did not restore defaults: " + str(reset_snap))
+
+	# 2. Volume boost (up to 200%) and mute toggle.
+	app.call("_set_volume", 150.0, false)
+	if absf(float(media.snapshot().get("volume", 0.0)) - 150.0) > 1.0:
+		return _fail_check("Volume boost 150% did not apply: " + str(media.snapshot()))
+	app.call("_set_volume", 260.0, false)
+	if absf(float(media.snapshot().get("volume", 0.0)) - 200.0) > 1.0:
+		return _fail_check("Volume clamp to 200% failed: " + str(media.snapshot()))
+	app.call("_set_mute", true, false)
+	if not bool(media.snapshot().get("mute", false)):
+		return _fail_check("Mute toggle did not apply.")
+	app.call("_set_volume", 100.0, false)
+	if bool(media.snapshot().get("mute", true)) or absf(float(media.snapshot().get("volume", 0.0)) - 100.0) > 1.0:
+		return _fail_check("Restoring volume to 100% did not unmute.")
+
+	# 3. External subtitle loading, track listing, and subtitle delay.
+	var tmp_srt: String = OS.get_user_data_dir().path_join("test_ext_sub_%d.srt" % OS.get_process_id())
+	var f := FileAccess.open(tmp_srt, FileAccess.WRITE)
+	if f == null:
+		return _fail_check("Could not create temporary SRT fixture.")
+	f.store_string("1\n00:00:00,000 --> 00:00:04,000\n外挂字幕测试\n")
+	f.close()
+	var sub_err: String = str(media.add_subtitle_file(tmp_srt))
+	if not sub_err.is_empty():
+		DirAccess.remove_absolute(tmp_srt)
+		return _fail_check("add_subtitle_file failed: " + sub_err)
+	await get_tree().create_timer(0.15).timeout
+	var tracks: Array = media.get_tracks()
+	var found_ext_sub := false
+	for tr in tracks:
+		if tr is Dictionary and str(tr.get("type", "")) == "sub" and bool(tr.get("external", false)):
+			found_ext_sub = true
+			break
+	if not found_ext_sub:
+		DirAccess.remove_absolute(tmp_srt)
+		return _fail_check("External subtitle track did not appear in get_tracks(): " + str(tracks))
+	app.call("_set_subtitle_delay", 0.5, false)
+	if absf(float(media.snapshot().get("sub_delay", 0.0)) - 0.5) > 0.05:
+		DirAccess.remove_absolute(tmp_srt)
+		return _fail_check("Subtitle delay 0.5s did not apply.")
+	app.call("_set_subtitle_delay", 0.0, false)
+	media.set_subtitle_track(0)
+	DirAccess.remove_absolute(tmp_srt)
+
+	# 4. Media info query & dialog, always-on-top toggle, and context menu privacy isolation.
+	var info: Dictionary = media.get_media_info()
+	if int(info.get("width", 0)) != 640 or int(info.get("height", 0)) != 360 or str(info.get("renderer", "")).is_empty():
+		return _fail_check("get_media_info() returned incomplete metadata: " + str(info))
+	app.call("_open_media_info")
+	var info_dlg: AcceptDialog = app.get("_media_info_dialog")
+	if info_dlg == null or not info_dlg.visible:
+		return _fail_check("MediaInfoDialog did not open.")
+	info_dlg.hide()
+
+	app.call("_toggle_always_on_top", false)
+	if not bool(app.get("_always_on_top")):
+		return _fail_check("Always-on-top toggle did not enable.")
+	app.call("_toggle_always_on_top", false)
+	if bool(app.get("_always_on_top")):
+		return _fail_check("Always-on-top toggle did not disable.")
+
+	app.call("_rebuild_context_menu")
+	var ctx_menu: PopupMenu = app.get("_context_menu")
+	if ctx_menu == null or ctx_menu.get_item_index(int(app.CTX_REVEAL_FILE)) == -1:
+		return _fail_check("Normal context menu should expose reveal-in-explorer item.")
+
+	# Privacy mode must hide reveal-in-explorer and block _reveal_current_file().
+	app.set("_private", true)
+	app.call("_rebuild_context_menu")
+	var reveal_idx_private: int = ctx_menu.get_item_index(int(app.CTX_REVEAL_FILE))
+	var reveal_blocked: bool = not bool(app.call("_reveal_current_file"))
+	app.set("_private", false)
+	if reveal_idx_private != -1 or not reveal_blocked:
+		return _fail_check("Privacy mode leaked reveal-in-explorer in context menu.")
 	return true
 
 

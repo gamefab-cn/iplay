@@ -8,12 +8,21 @@ const SubtitleModels = preload("res://subtitle_models.gd")
 const LiveSubtitles = preload("res://live_subtitles.gd")
 const SubtitleDialog = preload("res://subtitle_dialog.gd")
 const SubtitleStyleDialog = preload("res://subtitle_style_dialog.gd")
+const MediaInfoDialog = preload("res://media_info_dialog.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
 const SOFTWARE_DECODE_FLAG := "user://software-decode"
 const ENHANCE_MODE_FILE := "user://enhance-mode"
 const PLAYBACK_STATE_PATH := "user://playback-state.json"
 const PLAYBACK_STATE_SAVE_INTERVAL := 5.0
 const ENHANCE_MODES := ["off", "clear", "cinema", "super", "soft"]
+const ASPECT_MODES := [
+	["auto", "自动（原始比例）"],
+	["16:9", "16:9 宽屏"],
+	["21:9", "21:9 电影宽银幕"],
+	["4:3", "4:3 传统"],
+	["fill", "铺满裁剪（去黑边）"],
+]
+const VOLUME_PRESETS: Array[float] = [50.0, 100.0, 125.0, 150.0, 200.0]
 const AUDIO_EXTENSIONS := ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"]
 const VIDEO_CLICK_DELAY := 0.25
 const SUBTITLE_MENU_STYLE_ID := 998
@@ -27,6 +36,31 @@ const TEMP_BOOST_SPEED := 2.0
 const TEMP_BOOST_HOLD_DELAY := 0.28
 const FULLSCREEN_IDLE_HIDE_DELAY := 2.5
 const FULLSCREEN_UI_FADE_DURATION := 0.18
+const CTX_PLAY_PAUSE := 1
+const CTX_PREV := 2
+const CTX_NEXT := 3
+const CTX_OPEN := 4
+const CTX_HWDEC := 5
+const CTX_ALWAYS_ON_TOP := 6
+const CTX_MEDIA_INFO := 7
+const CTX_REVEAL_FILE := 8
+const CTX_SCREENSHOT := 9
+const CTX_FULLSCREEN := 10
+const CTX_VIDEO_ROTATE := 100
+const CTX_VIDEO_FLIP_H := 101
+const CTX_VIDEO_RESET := 102
+const CTX_AUDIO_MUTE := 200
+const CTX_AUDIO_VOL_BASE := 210
+const CTX_AUDIO_TRACK_BASE := 300
+const CTX_SUB_TRACK_OFF := 400
+const CTX_SUB_TRACK_BASE := 401
+const CTX_SUB_LOAD_FILE := 480
+const CTX_SUB_DELAY_MINUS := 481
+const CTX_SUB_DELAY_PLUS := 482
+const CTX_SUB_DELAY_RESET := 483
+const CTX_SUB_AI_BASE := 500
+const CTX_SUB_STYLE := 598
+const CTX_SUB_MODELS := 599
 
 @onready var _margin: MarginContainer = %Margin
 @onready var _layout: VBoxContainer = %Layout
@@ -85,6 +119,23 @@ var _speed_menu: PopupMenu
 var _right_key_down := false
 var _right_hold_elapsed := 0.0
 var _temp_speed_boost := false
+var _aspect_mode := "auto"
+var _video_rotate := 0
+var _video_flip_h := false
+var _volume := 100.0
+var _muted := false
+var _sub_delay := 0.0
+var _always_on_top := false
+var _media_info_dialog: AcceptDialog
+var _subtitle_file_dialog: FileDialog
+var _context_menu: PopupMenu
+var _ctx_video_menu: PopupMenu
+var _ctx_speed_menu: PopupMenu
+var _ctx_enhance_menu: PopupMenu
+var _ctx_audio_menu: PopupMenu
+var _ctx_sub_menu: PopupMenu
+var _ctx_audio_track_ids: Array[int] = []
+var _ctx_sub_track_ids: Array[int] = []
 var _runtime_dir := ""
 var _subtitle_config: Dictionary = {}
 var _subtitle_lang := "off"
@@ -198,6 +249,7 @@ func _ready() -> void:
 	_enhance.pressed.connect(_cycle_enhance_mode)
 	_setup_subtitles(headless)
 	_setup_speed()
+	_setup_context_menu()
 	_update_fullscreen_controls()
 	_home = OS.get_environment("USERPROFILE")
 	if _home.is_empty() or not DirAccess.dir_exists_absolute(_home):
@@ -406,6 +458,9 @@ func _start_media(path: String, automatic: bool = false, paused: bool = false) -
 	_advanced_automatically = automatic
 	_handled_end = false
 	_pending_resume = 0.0
+	_sub_delay = 0.0
+	if _media != null:
+		_media.set_subtitle_delay(0.0)
 	if not _private:
 		if _queue.current == _regular_resume_id:
 			_pending_resume = _regular_resume_position
@@ -1199,6 +1254,440 @@ func _update_speed_button() -> void:
 	_speed_button.tooltip_text = "当前播放速度：%s（点击或滚轮调速，[ / ] 增减，\\ 重置 1.0x，长按 → 临时 2.0x）" % _format_speed(active_rate)
 
 
+func _setup_context_menu() -> void:
+	_media_info_dialog = MediaInfoDialog.new()
+	add_child(_media_info_dialog)
+
+	_subtitle_file_dialog = FileDialog.new()
+	_subtitle_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	_subtitle_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	_subtitle_file_dialog.title = "选择本地外挂字幕文件"
+	_subtitle_file_dialog.filters = PackedStringArray(["*.srt,*.ass,*.ssa,*.vtt,*.sub ; 字幕文件"])
+	_subtitle_file_dialog.file_selected.connect(_on_external_subtitle_selected)
+	add_child(_subtitle_file_dialog)
+
+	_context_menu = PopupMenu.new()
+	_context_menu.id_pressed.connect(_on_context_menu_selected)
+	add_child(_context_menu)
+
+	_ctx_video_menu = PopupMenu.new()
+	_ctx_video_menu.name = "VideoSubMenu"
+	_ctx_video_menu.id_pressed.connect(_on_ctx_video_selected)
+	_context_menu.add_child(_ctx_video_menu)
+
+	_ctx_speed_menu = PopupMenu.new()
+	_ctx_speed_menu.name = "SpeedSubMenu"
+	_ctx_speed_menu.id_pressed.connect(_on_speed_menu_selected)
+	_context_menu.add_child(_ctx_speed_menu)
+
+	_ctx_enhance_menu = PopupMenu.new()
+	_ctx_enhance_menu.name = "EnhanceSubMenu"
+	_ctx_enhance_menu.id_pressed.connect(_on_ctx_enhance_selected)
+	_context_menu.add_child(_ctx_enhance_menu)
+
+	_ctx_audio_menu = PopupMenu.new()
+	_ctx_audio_menu.name = "AudioSubMenu"
+	_ctx_audio_menu.id_pressed.connect(_on_ctx_audio_selected)
+	_context_menu.add_child(_ctx_audio_menu)
+
+	_ctx_sub_menu = PopupMenu.new()
+	_ctx_sub_menu.name = "SubSubMenu"
+	_ctx_sub_menu.id_pressed.connect(_on_ctx_sub_selected)
+	_context_menu.add_child(_ctx_sub_menu)
+
+
+func _format_track_label(track: Dictionary, fallback_prefix: String) -> String:
+	var tid: int = int(track.get("id", 0))
+	var title_val: String = str(track.get("title", "")).strip_edges()
+	var lang_val: String = str(track.get("lang", "")).strip_edges()
+	var codec_val: String = str(track.get("codec", "")).strip_edges()
+	var ext_val: bool = bool(track.get("external", false))
+	var parts := PackedStringArray()
+	if not title_val.is_empty():
+		parts.append(title_val)
+	if not lang_val.is_empty() and lang_val != title_val:
+		parts.append(lang_val)
+	if not codec_val.is_empty():
+		parts.append(codec_val.to_upper())
+	if ext_val:
+		parts.append("外挂")
+	if parts.is_empty():
+		return "%s #%d" % [fallback_prefix, tid]
+	return "#%d %s" % [tid, " · ".join(parts)]
+
+
+func _rebuild_context_menu() -> void:
+	if _context_menu == null:
+		return
+	var loaded_now: bool = bool(_state.get("loaded", false))
+	var playing_now: bool = loaded_now and not bool(_state.get("paused", true))
+	var has_video: bool = bool(_state.get("video", false))
+	var tracks: Array = _media.get_tracks() if (_media != null and loaded_now) else []
+
+	# 1. Video submenu (aspect, fill, rotate, flip)
+	_ctx_video_menu.clear()
+	for i in range(ASPECT_MODES.size()):
+		var pair: Array = ASPECT_MODES[i]
+		_ctx_video_menu.add_radio_check_item(str(pair[1]), i)
+		_ctx_video_menu.set_item_checked(i, _aspect_mode == str(pair[0]))
+		_ctx_video_menu.set_item_disabled(i, not has_video)
+	_ctx_video_menu.add_separator()
+	var rotate_label: String = "顺时针旋转 90°" + ("（当前 %d°）" % _video_rotate if _video_rotate != 0 else "")
+	_ctx_video_menu.add_item(rotate_label, CTX_VIDEO_ROTATE)
+	_ctx_video_menu.set_item_disabled(_ctx_video_menu.get_item_index(CTX_VIDEO_ROTATE), not has_video)
+	_ctx_video_menu.add_check_item("水平镜像翻转", CTX_VIDEO_FLIP_H)
+	var flip_idx: int = _ctx_video_menu.get_item_index(CTX_VIDEO_FLIP_H)
+	_ctx_video_menu.set_item_checked(flip_idx, _video_flip_h)
+	_ctx_video_menu.set_item_disabled(flip_idx, not has_video)
+	_ctx_video_menu.add_item("重置画面变换", CTX_VIDEO_RESET)
+	_ctx_video_menu.set_item_disabled(_ctx_video_menu.get_item_index(CTX_VIDEO_RESET), not has_video)
+
+	# 2. Speed submenu
+	_ctx_speed_menu.clear()
+	for i in range(SPEED_PRESETS.size()):
+		var rate: float = SPEED_PRESETS[i]
+		var label: String = _format_speed(rate) + ("（正常）" if is_equal_approx(rate, 1.0) else "")
+		_ctx_speed_menu.add_radio_check_item(label, i)
+		_ctx_speed_menu.set_item_checked(i, is_equal_approx(_playback_speed, rate))
+
+	# 3. Enhance submenu
+	_ctx_enhance_menu.clear()
+	var enhance_labels := ["原画", "清晰（AMD CAS）", "影院", "超分（RAVU 2×）", "护眼"]
+	for i in range(ENHANCE_MODES.size()):
+		_ctx_enhance_menu.add_radio_check_item(enhance_labels[i], i)
+		_ctx_enhance_menu.set_item_checked(i, _enhance_mode == ENHANCE_MODES[i])
+
+	# 4. Audio tracks & volume boost submenu
+	_ctx_audio_menu.clear()
+	_ctx_audio_track_ids.clear()
+	var audio_count := 0
+	for item in tracks:
+		if item is Dictionary and str(item.get("type", "")) == "audio":
+			var tid: int = int(item.get("id", 0))
+			var menu_id: int = CTX_AUDIO_TRACK_BASE + _ctx_audio_track_ids.size()
+			_ctx_audio_track_ids.append(tid)
+			_ctx_audio_menu.add_radio_check_item(_format_track_label(item, "音轨"), menu_id)
+			_ctx_audio_menu.set_item_checked(_ctx_audio_menu.get_item_index(menu_id), bool(item.get("selected", false)))
+			audio_count += 1
+	if audio_count == 0:
+		_ctx_audio_menu.add_item("无可用音轨", CTX_AUDIO_TRACK_BASE)
+		_ctx_audio_menu.set_item_disabled(_ctx_audio_menu.get_item_index(CTX_AUDIO_TRACK_BASE), true)
+	_ctx_audio_menu.add_separator()
+	_ctx_audio_menu.add_check_item("静音", CTX_AUDIO_MUTE)
+	_ctx_audio_menu.set_item_checked(_ctx_audio_menu.get_item_index(CTX_AUDIO_MUTE), _muted)
+	_ctx_audio_menu.add_separator("音量增益")
+	for i in range(VOLUME_PRESETS.size()):
+		var vol: float = VOLUME_PRESETS[i]
+		var suffix: String = "（标准）" if is_equal_approx(vol, 100.0) else ("（增益）" if vol > 100.0 else "")
+		var vid: int = CTX_AUDIO_VOL_BASE + i
+		_ctx_audio_menu.add_radio_check_item("%d%%%s" % [roundi(vol), suffix], vid)
+		_ctx_audio_menu.set_item_checked(_ctx_audio_menu.get_item_index(vid), not _muted and is_equal_approx(_volume, vol))
+
+	# 5. Subtitles submenu (embedded/external tracks + delay + offline AI)
+	_ctx_sub_menu.clear()
+	_ctx_sub_track_ids.clear()
+	var any_sub_selected := false
+	for item in tracks:
+		if item is Dictionary and str(item.get("type", "")) == "sub":
+			if bool(item.get("selected", false)):
+				any_sub_selected = true
+				break
+	_ctx_sub_menu.add_radio_check_item("关闭内嵌 / 外挂字幕", CTX_SUB_TRACK_OFF)
+	var sub_off_idx: int = _ctx_sub_menu.get_item_index(CTX_SUB_TRACK_OFF)
+	_ctx_sub_menu.set_item_checked(sub_off_idx, loaded_now and not any_sub_selected)
+	_ctx_sub_menu.set_item_disabled(sub_off_idx, not loaded_now)
+	for item in tracks:
+		if item is Dictionary and str(item.get("type", "")) == "sub":
+			var tid: int = int(item.get("id", 0))
+			var menu_id: int = CTX_SUB_TRACK_BASE + _ctx_sub_track_ids.size()
+			_ctx_sub_track_ids.append(tid)
+			_ctx_sub_menu.add_radio_check_item(_format_track_label(item, "字幕轨"), menu_id)
+			_ctx_sub_menu.set_item_checked(_ctx_sub_menu.get_item_index(menu_id), bool(item.get("selected", false)))
+	_ctx_sub_menu.add_separator()
+	_ctx_sub_menu.add_item("加载本地外挂字幕…", CTX_SUB_LOAD_FILE)
+	_ctx_sub_menu.set_item_disabled(_ctx_sub_menu.get_item_index(CTX_SUB_LOAD_FILE), not loaded_now)
+	var delay_suffix: String = "（当前 %+.1fs）" % _sub_delay if not is_equal_approx(_sub_delay, 0.0) else ""
+	_ctx_sub_menu.add_item("字幕提前 0.5 秒" + delay_suffix, CTX_SUB_DELAY_MINUS)
+	_ctx_sub_menu.set_item_disabled(_ctx_sub_menu.get_item_index(CTX_SUB_DELAY_MINUS), not loaded_now)
+	_ctx_sub_menu.add_item("字幕延迟 0.5 秒" + delay_suffix, CTX_SUB_DELAY_PLUS)
+	_ctx_sub_menu.set_item_disabled(_ctx_sub_menu.get_item_index(CTX_SUB_DELAY_PLUS), not loaded_now)
+	_ctx_sub_menu.add_item("重置字幕时间轴", CTX_SUB_DELAY_RESET)
+	_ctx_sub_menu.set_item_disabled(_ctx_sub_menu.get_item_index(CTX_SUB_DELAY_RESET), not loaded_now or is_equal_approx(_sub_delay, 0.0))
+	_ctx_sub_menu.add_separator("离线 AI 实时翻译字幕")
+	for i in range(SubtitleModels.TARGET_LANGUAGES.size()):
+		var entry: Dictionary = SubtitleModels.TARGET_LANGUAGES[i]
+		var code: String = str(entry.get("code", "off"))
+		var label: String = str(entry.get("label", code))
+		var aid: int = CTX_SUB_AI_BASE + i
+		_ctx_sub_menu.add_radio_check_item(label, aid)
+		_ctx_sub_menu.set_item_checked(_ctx_sub_menu.get_item_index(aid), code == _subtitle_lang)
+	_ctx_sub_menu.add_separator()
+	_ctx_sub_menu.add_item("字幕样式与位置…", CTX_SUB_STYLE)
+	_ctx_sub_menu.add_item("离线模型管理 / 下载…", CTX_SUB_MODELS)
+
+	# 6. Top-level context menu
+	_context_menu.clear()
+	_context_menu.add_item("暂停" if playing_now else "播放", CTX_PLAY_PAUSE)
+	_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_PLAY_PAUSE), _play_button.disabled)
+	if not _private:
+		_context_menu.add_item("上一项", CTX_PREV)
+		_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_PREV), _previous.disabled)
+		_context_menu.add_item("下一项", CTX_NEXT)
+		_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_NEXT), _next.disabled)
+	_context_menu.add_item("打开文件…", CTX_OPEN)
+	_context_menu.add_separator()
+	_context_menu.add_submenu_node_item("画面比例与旋转", _ctx_video_menu)
+	_context_menu.add_submenu_node_item("播放速度（%s）" % _format_speed(_playback_speed), _ctx_speed_menu)
+	_context_menu.add_submenu_node_item("画质增强", _ctx_enhance_menu)
+	_context_menu.add_submenu_node_item("音轨与音量（%s）" % ("静音" if _muted else "%d%%" % roundi(_volume)), _ctx_audio_menu)
+	_context_menu.add_submenu_node_item("字幕", _ctx_sub_menu)
+	_context_menu.add_separator()
+	_context_menu.add_check_item("硬件解码", CTX_HWDEC)
+	_context_menu.set_item_checked(_context_menu.get_item_index(CTX_HWDEC), _hwdec_enabled)
+	_context_menu.add_check_item("窗口置顶", CTX_ALWAYS_ON_TOP)
+	_context_menu.set_item_checked(_context_menu.get_item_index(CTX_ALWAYS_ON_TOP), _always_on_top)
+	_context_menu.add_item("媒体信息…", CTX_MEDIA_INFO)
+	_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_MEDIA_INFO), not loaded_now)
+	if not _private:
+		_context_menu.add_item("在资源管理器中显示", CTX_REVEAL_FILE)
+		var can_reveal: bool = not _path.is_empty() and FileAccess.file_exists(_path)
+		_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_REVEAL_FILE), not can_reveal)
+	_context_menu.add_separator()
+	_context_menu.add_item("截图", CTX_SCREENSHOT)
+	_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_SCREENSHOT), _screenshot.disabled)
+	_context_menu.add_item("退出全屏" if _is_fullscreen() else "切换全屏", CTX_FULLSCREEN)
+
+
+func _open_context_menu(mouse_pos: Vector2) -> void:
+	if _context_menu == null or _media == null:
+		return
+	_rebuild_context_menu()
+	_context_menu.reset_size()
+	var viewport_size: Vector2 = DisplayScale.logical_viewport_size(get_window())
+	var menu_size: Vector2 = Vector2(_context_menu.get_contents_minimum_size())
+	var target_x: float = clampf(mouse_pos.x, 4.0, maxf(4.0, viewport_size.x - menu_size.x - 4.0))
+	var target_y: float = clampf(mouse_pos.y, 4.0, maxf(4.0, viewport_size.y - menu_size.y - 4.0))
+	_context_menu.position = Vector2i(roundi(target_x), roundi(target_y))
+	_context_menu.popup()
+
+
+func _on_context_menu_selected(id: int) -> void:
+	match id:
+		CTX_PLAY_PAUSE:
+			_toggle_play()
+		CTX_PREV:
+			_step_queue(-1)
+		CTX_NEXT:
+			_step_queue(1)
+		CTX_OPEN:
+			_choose_file()
+		CTX_HWDEC:
+			_decode_mode.button_pressed = not _hwdec_enabled
+		CTX_ALWAYS_ON_TOP:
+			_toggle_always_on_top()
+		CTX_MEDIA_INFO:
+			_open_media_info()
+		CTX_REVEAL_FILE:
+			_reveal_current_file()
+		CTX_SCREENSHOT:
+			_take_screenshot()
+		CTX_FULLSCREEN:
+			_toggle_fullscreen()
+
+
+func _on_ctx_video_selected(id: int) -> void:
+	if id >= 0 and id < ASPECT_MODES.size():
+		var pair: Array = ASPECT_MODES[id]
+		_set_aspect_mode(str(pair[0]), str(pair[1]))
+	elif id == CTX_VIDEO_ROTATE:
+		_set_video_rotate((_video_rotate + 90) % 360)
+	elif id == CTX_VIDEO_FLIP_H:
+		_set_video_flip_h(not _video_flip_h)
+	elif id == CTX_VIDEO_RESET:
+		_reset_video_transform()
+
+
+func _on_ctx_enhance_selected(id: int) -> void:
+	if id >= 0 and id < ENHANCE_MODES.size():
+		_set_enhance_mode(ENHANCE_MODES[id], true)
+
+
+func _on_ctx_audio_selected(id: int) -> void:
+	if id == CTX_AUDIO_MUTE:
+		_set_mute(not _muted)
+	elif id >= CTX_AUDIO_VOL_BASE and id < CTX_AUDIO_VOL_BASE + VOLUME_PRESETS.size():
+		_set_volume(VOLUME_PRESETS[id - CTX_AUDIO_VOL_BASE])
+	elif id >= CTX_AUDIO_TRACK_BASE and id < CTX_AUDIO_TRACK_BASE + _ctx_audio_track_ids.size():
+		var tid: int = _ctx_audio_track_ids[id - CTX_AUDIO_TRACK_BASE]
+		var err: String = str(_media.set_audio_track(tid))
+		if err.is_empty():
+			_show_notice("已切换至音轨 #%d" % tid)
+		else:
+			_show_notice("切换音轨失败：" + err, true)
+
+
+func _on_ctx_sub_selected(id: int) -> void:
+	if id == CTX_SUB_TRACK_OFF:
+		var err: String = str(_media.set_subtitle_track(0))
+		if err.is_empty():
+			_show_notice("已关闭内嵌 / 外挂字幕")
+		else:
+			_show_notice("关闭字幕失败：" + err, true)
+	elif id >= CTX_SUB_TRACK_BASE and id < CTX_SUB_TRACK_BASE + _ctx_sub_track_ids.size():
+		var tid: int = _ctx_sub_track_ids[id - CTX_SUB_TRACK_BASE]
+		var err: String = str(_media.set_subtitle_track(tid))
+		if err.is_empty():
+			_show_notice("已切换至字幕轨 #%d" % tid)
+		else:
+			_show_notice("切换字幕轨失败：" + err, true)
+	elif id == CTX_SUB_LOAD_FILE:
+		_open_external_subtitle_dialog()
+	elif id == CTX_SUB_DELAY_MINUS:
+		_set_subtitle_delay(_sub_delay - 0.5)
+	elif id == CTX_SUB_DELAY_PLUS:
+		_set_subtitle_delay(_sub_delay + 0.5)
+	elif id == CTX_SUB_DELAY_RESET:
+		_set_subtitle_delay(0.0)
+	elif id >= CTX_SUB_AI_BASE and id < CTX_SUB_AI_BASE + SubtitleModels.TARGET_LANGUAGES.size():
+		var entry: Dictionary = SubtitleModels.TARGET_LANGUAGES[id - CTX_SUB_AI_BASE]
+		_select_subtitle_language(str(entry.get("code", "off")))
+	elif id == CTX_SUB_STYLE:
+		_open_subtitle_style_dialog()
+	elif id == CTX_SUB_MODELS:
+		_open_subtitle_models_dialog()
+
+
+func _set_aspect_mode(mode: String, display_label: String = "", announce: bool = true) -> void:
+	if _media == null:
+		return
+	var err: String = str(_media.set_aspect_mode(mode))
+	if not err.is_empty():
+		_show_notice("无法切换画面比例：" + err, true)
+		return
+	_aspect_mode = mode
+	if announce:
+		_show_notice("画面比例：%s" % (display_label if not display_label.is_empty() else mode))
+
+
+func _set_video_rotate(degrees: int, announce: bool = true) -> void:
+	if _media == null:
+		return
+	var err: String = str(_media.set_video_rotate(degrees))
+	if not err.is_empty():
+		_show_notice("无法旋转画面：" + err, true)
+		return
+	_video_rotate = ((degrees % 360) + 360) % 360
+	if announce:
+		_show_notice("画面旋转：%d°" % _video_rotate)
+
+
+func _set_video_flip_h(enabled: bool, announce: bool = true) -> void:
+	if _media == null:
+		return
+	var err: String = str(_media.set_video_flip_h(enabled))
+	if not err.is_empty():
+		_show_notice("无法切换镜像翻转：" + err, true)
+		return
+	_video_flip_h = enabled
+	if announce:
+		_show_notice("已开启水平镜像" if enabled else "已关闭水平镜像")
+
+
+func _reset_video_transform() -> void:
+	_set_aspect_mode("auto", "", false)
+	_set_video_rotate(0, false)
+	_set_video_flip_h(false, false)
+	_show_notice("已重置画面比例与旋转")
+
+
+func _set_volume(percent: float, announce: bool = true) -> void:
+	if _media == null:
+		return
+	var target: float = clampf(percent, 0.0, 200.0)
+	if _muted and target > 0.0:
+		_set_mute(false, false)
+	var err: String = str(_media.set_volume(target))
+	if not err.is_empty():
+		_show_notice("无法调整音量：" + err, true)
+		return
+	_volume = target
+	if announce:
+		_show_notice("音量：%d%%%s" % [roundi(_volume), "（增益）" if _volume > 100.0 else ""])
+
+
+func _set_mute(muted: bool, announce: bool = true) -> void:
+	if _media == null:
+		return
+	var err: String = str(_media.set_mute(muted))
+	if not err.is_empty():
+		_show_notice("无法切换静音：" + err, true)
+		return
+	_muted = muted
+	if announce:
+		_show_notice("已静音" if muted else "已取消静音（%d%%）" % roundi(_volume))
+
+
+func _set_subtitle_delay(seconds: float, announce: bool = true) -> void:
+	if _media == null:
+		return
+	var target: float = clampf(snappedf(seconds, 0.1), -30.0, 30.0)
+	var err: String = str(_media.set_subtitle_delay(target))
+	if not err.is_empty():
+		_show_notice("无法调整字幕时间轴：" + err, true)
+		return
+	_sub_delay = target
+	if announce:
+		_show_notice("字幕时间轴已重置" if is_equal_approx(_sub_delay, 0.0) else "字幕偏移：%+.1f 秒" % _sub_delay)
+
+
+func _open_external_subtitle_dialog() -> void:
+	if _subtitle_file_dialog == null or not bool(_state.get("loaded", false)):
+		return
+	if not _private and not _path.is_empty():
+		var dir: String = _path.get_base_dir()
+		if DirAccess.dir_exists_absolute(dir):
+			_subtitle_file_dialog.current_dir = dir
+	else:
+		_subtitle_file_dialog.current_dir = _home
+	var available: Vector2i = DisplayScale.available_dialog_size(DisplayScale.logical_viewport_size(get_window()))
+	_subtitle_file_dialog.content_scale_factor = 1.0
+	_subtitle_file_dialog.size = Vector2i(720, 460).min(available).max(Vector2i(360, 260))
+	_subtitle_file_dialog.popup_centered()
+
+
+func _on_external_subtitle_selected(path: String) -> void:
+	if _media == null or path.is_empty():
+		return
+	var err: String = str(_media.add_subtitle_file(path))
+	if err.is_empty():
+		_show_notice("已加载外挂字幕：" + path.get_file())
+	else:
+		_show_notice("加载外挂字幕失败：" + err, true)
+
+
+func _toggle_always_on_top(announce: bool = true) -> void:
+	_always_on_top = not _always_on_top
+	get_window().always_on_top = _always_on_top
+	if announce:
+		_show_notice("已开启窗口置顶" if _always_on_top else "已取消窗口置顶")
+
+
+func _open_media_info() -> void:
+	if _media == null or _media_info_dialog == null or not bool(_state.get("loaded", false)):
+		return
+	var info: Dictionary = _media.get_media_info()
+	var available: Vector2i = DisplayScale.available_dialog_size(DisplayScale.logical_viewport_size(get_window()))
+	_media_info_dialog.open_info(_path, info, _private, available)
+
+
+func _reveal_current_file() -> bool:
+	if _private or _path.is_empty() or not FileAccess.file_exists(_path):
+		return false
+	var win_path: String = _path.replace("/", "\\")
+	var pid: int = OS.create_process("explorer.exe", PackedStringArray(["/select," + win_path]))
+	return pid > 0
+
+
 func _play_selected(id: int, automatic: bool = false) -> void:
 	if _private or not _queue.paths.has(id):
 		return
@@ -1647,6 +2136,8 @@ func _should_keep_fullscreen_ui_visible() -> bool:
 		return true
 	if _speed_menu != null and _speed_menu.visible:
 		return true
+	if _context_menu != null and _context_menu.visible:
+		return true
 	if _fullscreen_ui_visible and _control_deck.visible:
 		var mouse_pos: Vector2 = get_global_mouse_position()
 		if _control_deck.get_global_rect().has_point(mouse_pos):
@@ -1788,7 +2279,9 @@ func _sync_video_viewport_size() -> void:
 func _has_modal_dialog_open() -> bool:
 	return _files.visible or _private_files.visible \
 			or (_subtitle_dialog != null and _subtitle_dialog.visible) \
-			or (_subtitle_style_dialog != null and _subtitle_style_dialog.visible)
+			or (_subtitle_style_dialog != null and _subtitle_style_dialog.visible) \
+			or (_media_info_dialog != null and _media_info_dialog.visible) \
+			or (_subtitle_file_dialog != null and _subtitle_file_dialog.visible)
 
 
 func _refresh_embedded_dialogs() -> void:
@@ -1805,13 +2298,21 @@ func _refresh_embedded_dialogs() -> void:
 
 
 func _video_input(event: InputEvent) -> void:
-	if not event is InputEventMouseButton or event.button_index != MOUSE_BUTTON_LEFT or not event.pressed:
+	if not event is InputEventMouseButton or not event.pressed:
 		return
+	var mb: InputEventMouseButton = event
 	if _has_modal_dialog_open():
+		return
+	if mb.button_index == MOUSE_BUTTON_RIGHT:
+		get_viewport().set_input_as_handled()
+		_video_click_version += 1
+		_open_context_menu(get_viewport().get_mouse_position())
+		return
+	if mb.button_index != MOUSE_BUTTON_LEFT:
 		return
 	get_viewport().set_input_as_handled()
 	_video_click_version += 1
-	if event.double_click:
+	if mb.double_click:
 		_toggle_fullscreen()
 		return
 	if _media == null or _play_button.disabled:
