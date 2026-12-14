@@ -1266,15 +1266,16 @@ class IplayMedia : public RefCounted {
             {"vd-lavc-threads", "0"},
             {"ao", silent ? "null" : "wasapi,null"}, {"audio-fallback-to-null", "yes"},
             {"audio-pitch-correction", "yes"}, {"volume-max", "200"},
+            {"sub-font-provider", "directwrite"}, {"sub-font", "Microsoft YaHei UI"},
             {"hwdec", silent ? "no" : "auto-copy"}, {"load-unsafe-playlists", "no"},
             {"save-position-on-quit", "no"}, {"resume-playback", "no"}, {"autoload-files", "no"},
             {"load-scripts", "no"}, {"osc", "no"}, {"ytdl", "no"},
         };
         for (const auto &option : options) {
             const int code = mpv_set_option_string_fn(player, option[0], option[1]);
-            const bool optional_switch = code == MPV_ERROR_OPTION_NOT_FOUND &&
+            const bool optional_switch = (code == MPV_ERROR_OPTION_NOT_FOUND || code == MPV_ERROR_OPTION_FORMAT) &&
                     (String(option[0]) == "load-scripts" || String(option[0]) == "osc" ||
-                            String(option[0]) == "ytdl");
+                            String(option[0]) == "ytdl" || String(option[0]) == "sub-font-provider");
             if (code < 0 && !optional_switch) {
                 const String reason = String(option[0]) + ": " + describe(code);
                 close();
