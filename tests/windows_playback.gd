@@ -406,12 +406,16 @@ func _check_context_menu_extensions(app: Control, media: Object) -> bool:
 	if not sub_err.is_empty():
 		DirAccess.remove_absolute(tmp_srt)
 		return _fail_check("add_subtitle_file failed: " + sub_err)
-	await get_tree().create_timer(0.15).timeout
-	var tracks: Array = media.get_tracks()
 	var found_ext_sub := false
-	for tr in tracks:
-		if tr is Dictionary and str(tr.get("type", "")) == "sub" and bool(tr.get("external", false)):
-			found_ext_sub = true
+	var tracks: Array = []
+	for attempt in range(20):
+		await get_tree().create_timer(0.05).timeout
+		tracks = media.get_tracks()
+		for tr in tracks:
+			if tr is Dictionary and str(tr.get("type", "")) == "sub" and bool(tr.get("external", false)):
+				found_ext_sub = true
+				break
+		if found_ext_sub:
 			break
 	if not found_ext_sub:
 		DirAccess.remove_absolute(tmp_srt)

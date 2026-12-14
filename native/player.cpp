@@ -864,7 +864,8 @@ class IplayMedia : public RefCounted {
     // Resolve the client API as a single unit so a missing runtime becomes a UI error.
 #define IPLAY_MPV_API(X) \
     X(mpv_client_api_version) X(mpv_create) X(mpv_initialize) \
-    X(mpv_set_option_string) X(mpv_set_property_string) X(mpv_command) X(mpv_command_ret) \
+    X(mpv_set_option_string) X(mpv_set_property_string) X(mpv_set_property_async) \
+    X(mpv_command) X(mpv_command_async) X(mpv_command_ret) \
     X(mpv_free) X(mpv_free_node_contents) X(mpv_get_property) X(mpv_get_property_string) \
     X(mpv_wait_event) X(mpv_terminate_destroy) X(mpv_error_string) \
     X(mpv_render_context_create) X(mpv_render_context_update) \
@@ -1073,6 +1074,14 @@ class IplayMedia : public RefCounted {
         const String result = String::utf8(value);
         mpv_free_fn(value);
         return result;
+    }
+
+    int set_prop_async(const char *name, const char *value) const {
+        if (!player || !mpv_set_property_async_fn) {
+            return MPV_ERROR_UNINITIALIZED;
+        }
+        const char *str = value ? value : "";
+        return mpv_set_property_async_fn(player, 0, name, MPV_FORMAT_STRING, const_cast<char **>(&str));
     }
 
     bool compute_render_size(int &out_w, int &out_h) const {
@@ -1683,11 +1692,11 @@ public:
         } else {
             return "不支持的画面比例模式。";
         }
-        int code = mpv_set_property_string_fn(player, "video-aspect-override", aspect_val);
+        int code = set_prop_async("video-aspect-override", aspect_val);
         if (code < 0) {
             return describe(code);
         }
-        code = mpv_set_property_string_fn(player, "panscan", panscan_val);
+        code = set_prop_async("panscan", panscan_val);
         if (code < 0) {
             return describe(code);
         }
@@ -1705,7 +1714,7 @@ public:
             return "旋转角度仅支持 0、90、180、270。";
         }
         const CharString rot_str = String::num_int64(normalized).utf8();
-        const int code = mpv_set_property_string_fn(player, "video-rotate", rot_str.get_data());
+        const int code = set_prop_async("video-rotate", rot_str.get_data());
         if (code < 0) {
             return describe(code);
         }
@@ -1735,7 +1744,7 @@ public:
             }
             vf += "lavfi=[hflip]";
         }
-        const int code = mpv_set_property_string_fn(player, "vf", vf.c_str());
+        const int code = set_prop_async("vf", vf.c_str());
         if (code < 0) {
             return describe(code);
         }
@@ -1820,7 +1829,7 @@ public:
             return "播放内核未就绪。";
         }
         const CharString val = (id <= 0 ? String("no") : String::num_int64(id)).utf8();
-        const int code = mpv_set_property_string_fn(player, "aid", val.get_data());
+        const int code = set_prop_async("aid", val.get_data());
         return code < 0 ? describe(code) : String();
     }
 
@@ -1829,7 +1838,7 @@ public:
             return "播放内核未就绪。";
         }
         const CharString val = (id <= 0 ? String("no") : String::num_int64(id)).utf8();
-        const int code = mpv_set_property_string_fn(player, "sid", val.get_data());
+        const int code = set_prop_async("sid", val.get_data());
         if (code < 0) {
             return describe(code);
         }
@@ -1846,7 +1855,7 @@ public:
         }
         const CharString utf8 = path.utf8();
         const char *args[] = {"sub-add", utf8.get_data(), "select", nullptr};
-        const int code = mpv_command_fn(player, args);
+        const int code = mpv_command_async_fn(player, 0, args);
         if (code < 0) {
             return describe(code);
         }
