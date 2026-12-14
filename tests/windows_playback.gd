@@ -346,6 +346,9 @@ func _check_playback_speed(app: Control, media: Object) -> bool:
 
 
 func _check_context_menu_extensions(app: Control, media: Object) -> bool:
+	media.seek(0.2)
+	if bool(media.snapshot().get("paused", false)):
+		media.toggle_pause()
 	# 1. Aspect ratio, fill crop, rotation, horizontal flip, and reset.
 	app.call("_set_aspect_mode", "16:9", "16:9", false)
 	if str(media.snapshot().get("aspect_mode", "")) != "16:9":

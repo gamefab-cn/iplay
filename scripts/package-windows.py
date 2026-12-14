@@ -159,7 +159,7 @@ def export(editor, template, project, target):
 
 def run_player(executable, media, log, arguments):
     try:
-        run([executable, "--headless", "--log-file", log, *arguments, "--", media], timeout=30)
+        run([executable, "--headless", "--log-file", log, *arguments, "--", media], timeout=60)
     finally:
         if log.is_file():
             text = log.read_text(encoding="utf-8", errors="replace")

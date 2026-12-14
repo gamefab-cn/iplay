@@ -1731,7 +1731,7 @@ public:
             if (!vf.empty()) {
                 vf += ",";
             }
-            vf += "hflip";
+            vf += "lavfi=[hflip]";
         }
         const int code = mpv_set_property_string_fn(player, "vf", vf.c_str());
         if (code < 0) {
