@@ -158,12 +158,17 @@ def export(editor, template, project, target):
 
 
 def run_player(executable, media, log, arguments):
+    trace = Path(media).parent / "e2e_trace.txt"
     try:
-        run([executable, "--headless", "--log-file", log, *arguments, "--", media], timeout=60)
+        run([executable, "--headless", "--log-file", log, *arguments, "--", media], timeout=35)
     finally:
         if log.is_file():
             text = log.read_text(encoding="utf-8", errors="replace")
             sys.stdout.buffer.write((text + "\n").encode("utf-8", errors="replace"))
+            sys.stdout.buffer.flush()
+        if trace.is_file():
+            ttext = trace.read_text(encoding="utf-8", errors="replace")
+            sys.stdout.buffer.write(("[e2e_trace]\n" + ttext + "\n").encode("utf-8", errors="replace"))
             sys.stdout.buffer.flush()
     output = log.read_text(encoding="utf-8", errors="replace")
     if "ERROR:" in output or "Godot Engine " not in output:

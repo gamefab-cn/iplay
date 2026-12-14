@@ -73,32 +73,42 @@ func _ready() -> void:
 		_fail("Could not replay the media from the first frame: " + str(replay))
 		return
 
+	_trace("start_video_click")
 	if not await _check_video_click(app, media):
 		return
 
+	_trace("start_display_scale")
 	if not _check_display_scale(app):
 		return
 
+	_trace("start_decode_mode")
 	if not await _check_decode_mode(app, media):
 		return
 
+	_trace("start_enhance_mode")
 	if not await _check_enhance_mode(app, media):
 		return
 
+	_trace("start_playback_speed")
 	if not await _check_playback_speed(app, media):
 		return
 
+	_trace("start_context_menu")
 	if not await _check_context_menu_extensions(app, media):
 		return
 
+	_trace("start_live_subtitles")
 	if not _check_live_subtitles(app, media):
 		return
 
+	_trace("start_queue")
 	if not await _check_queue(app, media):
 		return
 
+	_trace("start_portrait")
 	if not await _check_portrait_and_viewport_scaling(app, media):
 		return
+	_trace("all_passed")
 	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, enhance, speed, context_menu, live_subtitles, playlist and privacy.")
 	get_tree().quit()
 
@@ -346,7 +356,7 @@ func _check_playback_speed(app: Control, media: Object) -> bool:
 
 
 func _check_context_menu_extensions(app: Control, media: Object) -> bool:
-	print("[test] context_menu: start")
+	_trace("ctx: start")
 	media.seek(0.2)
 	if bool(media.snapshot().get("paused", false)):
 		media.toggle_pause()
@@ -369,7 +379,7 @@ func _check_context_menu_extensions(app: Control, media: Object) -> bool:
 	if str(reset_snap.get("aspect_mode", "")) != "auto" or int(reset_snap.get("video_rotate", -1)) != 0 or bool(reset_snap.get("video_flip_h", true)):
 		return _fail_check("Resetting video transform did not restore defaults: " + str(reset_snap))
 
-	print("[test] context_menu: audio & volume")
+	_trace("ctx: audio_volume")
 	# 2. Volume boost (up to 200%) and mute toggle.
 	app.call("_set_volume", 150.0, false)
 	if absf(float(media.snapshot().get("volume", 0.0)) - 150.0) > 1.0:
@@ -384,7 +394,7 @@ func _check_context_menu_extensions(app: Control, media: Object) -> bool:
 	if bool(media.snapshot().get("mute", true)) or absf(float(media.snapshot().get("volume", 0.0)) - 100.0) > 1.0:
 		return _fail_check("Restoring volume to 100% did not unmute.")
 
-	print("[test] context_menu: external sub")
+	_trace("ctx: external_sub")
 	# 3. External subtitle loading, track listing, and subtitle delay.
 	var tmp_srt: String = OS.get_user_data_dir().path_join("test_ext_sub_%d.srt" % OS.get_process_id())
 	var f := FileAccess.open(tmp_srt, FileAccess.WRITE)
@@ -414,7 +424,7 @@ func _check_context_menu_extensions(app: Control, media: Object) -> bool:
 	media.set_subtitle_track(0)
 	DirAccess.remove_absolute(tmp_srt)
 
-	print("[test] context_menu: info & privacy")
+	_trace("ctx: info_privacy")
 	# 4. Media info query & dialog, always-on-top toggle, and context menu privacy isolation.
 	var info: Dictionary = media.get_media_info()
 	if int(info.get("width", 0)) != 640 or int(info.get("height", 0)) != 360 or str(info.get("renderer", "")).is_empty():
@@ -445,7 +455,7 @@ func _check_context_menu_extensions(app: Control, media: Object) -> bool:
 	app.set("_private", false)
 	if reveal_idx_private != -1 or not reveal_blocked:
 		return _fail_check("Privacy mode leaked reveal-in-explorer in context menu.")
-	print("[test] context_menu: passed")
+	_trace("ctx: passed")
 	return true
 
 
@@ -853,5 +863,17 @@ func _press_space() -> void:
 
 
 func _fail(message: String) -> void:
+	_trace("FAIL: " + message)
 	push_error(message)
 	get_tree().quit(1)
+
+
+func _trace(step: String) -> void:
+	var args := OS.get_cmdline_user_args()
+	if args.is_empty():
+		return
+	var trace_path: String = args[0].get_base_dir().path_join("e2e_trace.txt")
+	var f := FileAccess.open(trace_path, FileAccess.WRITE)
+	if f != null:
+		f.store_string(step + "\n")
+		f.close()
