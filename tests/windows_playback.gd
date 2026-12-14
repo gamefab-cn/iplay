@@ -361,19 +361,26 @@ func _check_context_menu_extensions(app: Control, media: Object) -> bool:
 	if bool(media.snapshot().get("paused", false)):
 		media.toggle_pause()
 	# 1. Aspect ratio, fill crop, rotation, horizontal flip, and reset.
+	_trace("ctx: aspect169")
 	app.call("_set_aspect_mode", "16:9", "16:9", false)
 	if str(media.snapshot().get("aspect_mode", "")) != "16:9":
 		return _fail_check("Failed to switch aspect mode to 16:9.")
+	_trace("ctx: aspect_fill")
 	app.call("_set_aspect_mode", "fill", "fill", false)
 	if str(media.snapshot().get("aspect_mode", "")) != "fill":
 		return _fail_check("Failed to switch aspect mode to fill.")
+	_trace("ctx: rotate90")
 	app.call("_set_video_rotate", 90, false)
 	if int(media.snapshot().get("video_rotate", -1)) != 90:
 		return _fail_check("Failed to rotate video to 90 degrees.")
+	_trace("ctx: flip_h")
 	app.call("_set_video_flip_h", true, false)
+	_trace("ctx: await_flip")
 	await get_tree().create_timer(0.15).timeout
+	_trace("ctx: after_await_flip")
 	if not bool(media.snapshot().get("video_flip_h", false)) or not bool(media.snapshot().get("loaded", false)):
 		return _fail_check("Horizontal flip broke playback state.")
+	_trace("ctx: reset")
 	app.call("_reset_video_transform")
 	var reset_snap: Dictionary = media.snapshot()
 	if str(reset_snap.get("aspect_mode", "")) != "auto" or int(reset_snap.get("video_rotate", -1)) != 0 or bool(reset_snap.get("video_flip_h", true)):
