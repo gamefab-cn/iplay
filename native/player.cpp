@@ -1713,38 +1713,34 @@ public:
         if (normalized != 0 && normalized != 90 && normalized != 180 && normalized != 270) {
             return "旋转角度仅支持 0、90、180、270。";
         }
-        const CharString rot_str = String::num_int64(normalized).utf8();
-        const int code = set_prop_async("video-rotate", rot_str.get_data());
-        if (code < 0) {
-            return describe(code);
+        if (is_gpu_renderer()) {
+            const CharString rot_str = String::num_int64(normalized).utf8();
+            const int code = set_prop_async("video-rotate", rot_str.get_data());
+            if (code < 0) {
+                return describe(code);
+            }
         }
         video_rotate = normalized;
         frame_dirty = true;
         return {};
     }
 
-    String apply_vf_chain(const String &mode, bool flip_h) {
-        std::string vf;
-        if (!is_gpu_renderer()) {
-            if (mode == "clear") {
-                vf = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,cas=strength=0.45:planes=1]";
-            } else if (mode == "cinema") {
-                vf = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,lutyuv=y=clip((val-(minval+maxval)/2)*1.08+(minval+maxval)/2),hue=s=1.12,cas=strength=0.50:planes=1]";
-            } else if (mode == "super") {
-                vf = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,cas=strength=0.65:planes=1]";
-            } else if (mode == "soft") {
-                vf = "lavfi=[deband=1thr=0.024:2thr=0.024:3thr=0.024:range=16:blur=1,hue=s=0.92:b=-0.15]";
-            } else if (mode != "off") {
-                return "不支持的画质增强模式。";
-            }
+    String apply_vf_chain(const String &mode) {
+        const char *vf_spec = nullptr;
+        if (mode == "off") {
+            vf_spec = "";
+        } else if (mode == "clear") {
+            vf_spec = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,cas=strength=0.45:planes=1]";
+        } else if (mode == "cinema") {
+            vf_spec = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,lutyuv=y=clip((val-(minval+maxval)/2)*1.08+(minval+maxval)/2),hue=s=1.12,cas=strength=0.50:planes=1]";
+        } else if (mode == "super") {
+            vf_spec = "lavfi=[deband=1thr=0.018:2thr=0.018:3thr=0.018:range=16:blur=1,cas=strength=0.65:planes=1]";
+        } else if (mode == "soft") {
+            vf_spec = "lavfi=[deband=1thr=0.024:2thr=0.024:3thr=0.024:range=16:blur=1,hue=s=0.92:b=-0.15]";
+        } else {
+            return "不支持的画质增强模式。";
         }
-        if (flip_h) {
-            if (!vf.empty()) {
-                vf += ",";
-            }
-            vf += "lavfi=[hflip]";
-        }
-        const int code = set_prop_async("vf", vf.c_str());
+        const int code = mpv_set_property_string_fn(player, "vf", vf_spec);
         if (code < 0) {
             return describe(code);
         }
@@ -1755,12 +1751,7 @@ public:
         if (!player) {
             return "播放内核未就绪。";
         }
-        const String err = apply_vf_chain(enhance_mode, enabled);
-        if (!err.is_empty()) {
-            return err;
-        }
         video_flip_h = enabled;
-        frame_dirty = true;
         return {};
     }
 
@@ -1949,7 +1940,7 @@ public:
             return {};
         }
 
-        const String err = apply_vf_chain(mode, video_flip_h);
+        const String err = apply_vf_chain(mode);
         if (!err.is_empty()) {
             return err;
         }

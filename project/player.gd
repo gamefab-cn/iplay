@@ -1560,10 +1560,12 @@ func _on_ctx_sub_selected(id: int) -> void:
 func _set_aspect_mode(mode: String, display_label: String = "", announce: bool = true) -> void:
 	if _media == null:
 		return
-	var err: String = str(_media.set_aspect_mode(mode))
+	var mpv_mode: String = "auto" if mode == "fill" else mode
+	var err: String = str(_media.set_aspect_mode(mpv_mode))
 	if not err.is_empty():
 		_show_notice("无法切换画面比例：" + err, true)
 		return
+	_picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED if mode == "fill" else TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_aspect_mode = mode
 	if announce:
 		_show_notice("画面比例：%s" % (display_label if not display_label.is_empty() else mode))
@@ -1589,6 +1591,7 @@ func _set_video_flip_h(enabled: bool, announce: bool = true) -> void:
 		_show_notice("无法切换镜像翻转：" + err, true)
 		return
 	_video_flip_h = enabled
+	_picture.flip_h = enabled
 	if announce:
 		_show_notice("已开启水平镜像" if enabled else "已关闭水平镜像")
 

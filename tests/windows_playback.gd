@@ -356,37 +356,31 @@ func _check_playback_speed(app: Control, media: Object) -> bool:
 
 
 func _check_context_menu_extensions(app: Control, media: Object) -> bool:
-	_trace("ctx: start")
 	media.seek(0.2)
 	if bool(media.snapshot().get("paused", false)):
 		media.toggle_pause()
+	var picture: TextureRect = app.get_node("%Picture")
 	# 1. Aspect ratio, fill crop, rotation, horizontal flip, and reset.
-	_trace("ctx: aspect169")
 	app.call("_set_aspect_mode", "16:9", "16:9", false)
-	if str(media.snapshot().get("aspect_mode", "")) != "16:9":
+	if str(media.snapshot().get("aspect_mode", "")) != "16:9" or picture.stretch_mode != TextureRect.STRETCH_KEEP_ASPECT_CENTERED:
 		return _fail_check("Failed to switch aspect mode to 16:9.")
-	_trace("ctx: aspect_fill")
 	app.call("_set_aspect_mode", "fill", "fill", false)
-	if str(media.snapshot().get("aspect_mode", "")) != "fill":
+	if str(app.get("_aspect_mode")) != "fill" or picture.stretch_mode != TextureRect.STRETCH_KEEP_ASPECT_COVERED:
 		return _fail_check("Failed to switch aspect mode to fill.")
-	_trace("ctx: rotate90")
 	app.call("_set_video_rotate", 90, false)
 	if int(media.snapshot().get("video_rotate", -1)) != 90:
 		return _fail_check("Failed to rotate video to 90 degrees.")
-	_trace("ctx: flip_h")
 	app.call("_set_video_flip_h", true, false)
-	_trace("ctx: await_flip")
 	await get_tree().create_timer(0.15).timeout
-	_trace("ctx: after_await_flip")
-	if not bool(media.snapshot().get("video_flip_h", false)) or not bool(media.snapshot().get("loaded", false)):
+	if not picture.flip_h or not bool(media.snapshot().get("video_flip_h", false)) or not bool(media.snapshot().get("loaded", false)):
 		return _fail_check("Horizontal flip broke playback state.")
-	_trace("ctx: reset")
 	app.call("_reset_video_transform")
 	var reset_snap: Dictionary = media.snapshot()
-	if str(reset_snap.get("aspect_mode", "")) != "auto" or int(reset_snap.get("video_rotate", -1)) != 0 or bool(reset_snap.get("video_flip_h", true)):
+	if str(app.get("_aspect_mode")) != "auto" or str(reset_snap.get("aspect_mode", "")) != "auto" \
+			or picture.stretch_mode != TextureRect.STRETCH_KEEP_ASPECT_CENTERED \
+			or int(reset_snap.get("video_rotate", -1)) != 0 or bool(reset_snap.get("video_flip_h", true)) or picture.flip_h:
 		return _fail_check("Resetting video transform did not restore defaults: " + str(reset_snap))
 
-	_trace("ctx: audio_volume")
 	# 2. Volume boost (up to 200%) and mute toggle.
 	app.call("_set_volume", 150.0, false)
 	if absf(float(media.snapshot().get("volume", 0.0)) - 150.0) > 1.0:
@@ -401,7 +395,6 @@ func _check_context_menu_extensions(app: Control, media: Object) -> bool:
 	if bool(media.snapshot().get("mute", true)) or absf(float(media.snapshot().get("volume", 0.0)) - 100.0) > 1.0:
 		return _fail_check("Restoring volume to 100% did not unmute.")
 
-	_trace("ctx: external_sub")
 	# 3. External subtitle loading, track listing, and subtitle delay.
 	var tmp_srt: String = OS.get_user_data_dir().path_join("test_ext_sub_%d.srt" % OS.get_process_id())
 	var f := FileAccess.open(tmp_srt, FileAccess.WRITE)
@@ -435,7 +428,6 @@ func _check_context_menu_extensions(app: Control, media: Object) -> bool:
 	media.set_subtitle_track(0)
 	DirAccess.remove_absolute(tmp_srt)
 
-	_trace("ctx: info_privacy")
 	# 4. Media info query & dialog, always-on-top toggle, and context menu privacy isolation.
 	var info: Dictionary = media.get_media_info()
 	if int(info.get("width", 0)) != 640 or int(info.get("height", 0)) != 360 or str(info.get("renderer", "")).is_empty():
@@ -466,7 +458,6 @@ func _check_context_menu_extensions(app: Control, media: Object) -> bool:
 	app.set("_private", false)
 	if reveal_idx_private != -1 or not reveal_blocked:
 		return _fail_check("Privacy mode leaked reveal-in-explorer in context menu.")
-	_trace("ctx: passed")
 	return true
 
 
