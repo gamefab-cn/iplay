@@ -858,7 +858,9 @@ class IplayMedia : public RefCounted {
         if (!hwdec_enabled) {
             return "no";
         }
-        return is_gpu_renderer() ? "nvdec,d3d11va,dxva2,auto-copy" : "auto-copy";
+        return is_gpu_renderer()
+                ? "nvdec,d3d11va,dxva2,nvdec-copy,d3d11va-copy,d3d12va-copy,vulkan-copy,qsv-copy,dxva2-copy,auto-copy"
+                : "d3d11va-copy,nvdec-copy,d3d12va-copy,vulkan-copy,qsv-copy,dxva2-copy,auto-copy";
     }
 
     // Resolve the client API as a single unit so a missing runtime becomes a UI error.
@@ -1276,7 +1278,8 @@ class IplayMedia : public RefCounted {
             {"ao", silent ? "null" : "wasapi,null"}, {"audio-fallback-to-null", "yes"},
             {"audio-pitch-correction", "yes"}, {"volume-max", "200"},
             {"sub-font-provider", silent ? "none" : "auto"}, {"sub-font", "Microsoft YaHei UI"},
-            {"hwdec", silent ? "no" : "auto-copy"}, {"load-unsafe-playlists", "no"},
+            {"hwdec", silent ? "no" : "auto-copy"}, {"hwdec-codecs", "all"},
+            {"load-unsafe-playlists", "no"},
             {"save-position-on-quit", "no"}, {"resume-playback", "no"}, {"autoload-files", "no"},
             {"load-scripts", "no"}, {"osc", "no"}, {"ytdl", "no"},
         };
@@ -1884,6 +1887,7 @@ public:
         info["fps"] = container_fps > 0.0 ? container_fps : est_fps;
         info["video_bitrate"] = integer("video-bitrate");
         info["pixel_format"] = text("video-params/pixelformat");
+        info["hw_pixel_format"] = text("video-params/hw-pixelformat");
         info["primaries"] = text("video-params/primaries");
         info["gamma"] = text("video-params/gamma");
         info["audio_codec"] = text("audio-codec-name");
@@ -1891,6 +1895,7 @@ public:
         info["audio_channels"] = integer("audio-params/channel-count");
         info["audio_bitrate"] = integer("audio-bitrate");
         info["hwdec_current"] = text("hwdec-current");
+        info["hwdec_codecs"] = text("hwdec-codecs");
         info["video_drops"] = integer("frame-drop-count");
         info["duration"] = number("duration");
         info["file_size"] = integer("file-size");

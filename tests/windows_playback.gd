@@ -430,7 +430,8 @@ func _check_context_menu_extensions(app: Control, media: Object) -> bool:
 
 	# 4. Media info query & dialog, always-on-top toggle, and context menu privacy isolation.
 	var info: Dictionary = media.get_media_info()
-	if int(info.get("width", 0)) != 640 or int(info.get("height", 0)) != 360 or str(info.get("renderer", "")).is_empty():
+	if int(info.get("width", 0)) != 640 or int(info.get("height", 0)) != 360 \
+			or str(info.get("renderer", "")).is_empty() or str(info.get("hwdec_codecs", "")) != "all":
 		return _fail_check("get_media_info() returned incomplete metadata: " + str(info))
 	app.call("_open_media_info")
 	var info_dlg: AcceptDialog = app.get("_media_info_dialog")

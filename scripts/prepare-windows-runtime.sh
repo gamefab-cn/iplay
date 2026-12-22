@@ -25,12 +25,12 @@ fetch ffmpeg-7.1.4.tar.xz 71f4aac3573ed9060489cb62526a6c7dda815ae10993789611acd7
     https://ffmpeg.org/releases/ffmpeg-7.1.4.tar.xz
 fetch mpv-0.40.0.tar.gz 10a0f4654f62140a6dd4d380dcf0bbdbdcf6e697556863dc499c296182f081a3 \
     https://codeload.github.com/mpv-player/mpv/tar.gz/refs/tags/v0.40.0
-fetch nv-codec-headers-12.2.72.0.tar.gz dbeaec433d93b850714760282f1d0992b1254fc3b5a6cb7d76fc1340a1e47563 \
-    https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n12.2.72.0
+fetch nv-codec-headers-13.0.19.0.tar.gz 86d15d1a7c0ac73a0eafdfc57bebfeba7da8264595bf531cf4d8db1c22940116 \
+    https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n13.0.19.0
 tar -xJf "$sources/ffmpeg-7.1.4.tar.xz" -C "$work/ffmpeg" --strip-components=1
 tar -xzf "$sources/mpv-0.40.0.tar.gz" -C "$work/mpv" --strip-components=1
 
-tar -xzf "$sources/nv-codec-headers-12.2.72.0.tar.gz" -C "$work/nvcodec" --strip-components=1
+tar -xzf "$sources/nv-codec-headers-13.0.19.0.tar.gz" -C "$work/nvcodec" --strip-components=1
 
 prefix="$work/ffmpeg-install"
 make -C "$work/nvcodec" install OS=Windows_NT PREFIX="$prefix"
@@ -40,13 +40,30 @@ pkgconfig="$(cygpath -m "$prefix/lib/pkgconfig")"
     PKG_CONFIG_PATH="$pkgconfig" ./configure --prefix="$(cygpath -m "$prefix")" \
         --disable-autodetect --disable-doc --disable-debug \
         --disable-programs --enable-ffmpeg --enable-shared --disable-static \
-        --enable-w32threads --disable-pthreads --enable-d3d11va --enable-dxva2 \
+        --enable-w32threads --disable-pthreads \
+        --enable-d3d11va --enable-d3d12va --enable-dxva2 \
         --enable-ffnvcodec --enable-nvdec \
+        --enable-vulkan --enable-libvpl --enable-libdav1d \
         --enable-network --enable-schannel \
         --disable-encoders --enable-encoder=mpeg4,pcm_s16le
-    for codec in H264 HEVC AV1; do
-        grep -Fxq "#define CONFIG_${codec}_NVDEC_HWACCEL 1" config_components.h || {
-            echo "FFmpeg did not enable ${codec} NVDEC." >&2
+    for macro in \
+        CONFIG_H264_NVDEC_HWACCEL CONFIG_HEVC_NVDEC_HWACCEL CONFIG_AV1_NVDEC_HWACCEL \
+        CONFIG_VP8_NVDEC_HWACCEL CONFIG_VP9_NVDEC_HWACCEL CONFIG_MPEG1_NVDEC_HWACCEL \
+        CONFIG_MPEG2_NVDEC_HWACCEL CONFIG_MPEG4_NVDEC_HWACCEL CONFIG_VC1_NVDEC_HWACCEL \
+        CONFIG_MJPEG_NVDEC_HWACCEL \
+        CONFIG_H264_D3D11VA_HWACCEL CONFIG_HEVC_D3D11VA_HWACCEL CONFIG_AV1_D3D11VA_HWACCEL \
+        CONFIG_VP9_D3D11VA_HWACCEL CONFIG_MPEG2_D3D11VA_HWACCEL CONFIG_VC1_D3D11VA_HWACCEL \
+        CONFIG_H264_D3D12VA_HWACCEL CONFIG_HEVC_D3D12VA_HWACCEL CONFIG_AV1_D3D12VA_HWACCEL \
+        CONFIG_VP9_D3D12VA_HWACCEL CONFIG_MPEG2_D3D12VA_HWACCEL CONFIG_VC1_D3D12VA_HWACCEL \
+        CONFIG_H264_DXVA2_HWACCEL CONFIG_HEVC_DXVA2_HWACCEL CONFIG_AV1_DXVA2_HWACCEL \
+        CONFIG_VP9_DXVA2_HWACCEL CONFIG_MPEG2_DXVA2_HWACCEL CONFIG_VC1_DXVA2_HWACCEL \
+        CONFIG_H264_VULKAN_HWACCEL CONFIG_HEVC_VULKAN_HWACCEL CONFIG_AV1_VULKAN_HWACCEL \
+        CONFIG_H264_QSV_DECODER CONFIG_HEVC_QSV_DECODER CONFIG_AV1_QSV_DECODER \
+        CONFIG_VP8_QSV_DECODER CONFIG_VP9_QSV_DECODER CONFIG_MPEG2_QSV_DECODER \
+        CONFIG_VC1_QSV_DECODER CONFIG_MJPEG_QSV_DECODER CONFIG_VVC_QSV_DECODER \
+        CONFIG_LIBDAV1D_DECODER; do
+        grep -Fxq "#define ${macro} 1" config_components.h || {
+            echo "FFmpeg did not enable ${macro}." >&2
             exit 1
         }
     done
@@ -60,6 +77,7 @@ PKG_CONFIG_PATH="$pkgconfig" \
     -Dcuda-hwaccel=enabled -Dcuda-interop=enabled \
     -Dd3d-hwaccel=enabled -Dd3d9-hwaccel=enabled \
     -Dgl-dxinterop=enabled -Dgl-dxinterop-d3d9=enabled -Dplain-gl=enabled \
+    -Dvulkan=enabled \
     -Dshaderc=enabled -Dspirv-cross=enabled -Dgl=enabled -Dgl-win32=enabled -Dwasapi=enabled
 meson compile -C "$work/mpv-build" --jobs "$jobs"
 mpv="$(find "$work/mpv-build" -maxdepth 1 -type f -iname '*mpv*.dll' -print -quit)"

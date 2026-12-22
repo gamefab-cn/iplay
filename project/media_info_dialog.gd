@@ -67,10 +67,13 @@ func open_info(file_path: String, info: Dictionary, private_mode: bool, availabl
 		_add_row("视频码率", _format_bitrate(v_bitrate))
 
 	var pix_fmt: String = str(info.get("pixel_format", ""))
+	var hw_pix_fmt: String = str(info.get("hw_pixel_format", ""))
 	var primaries: String = str(info.get("primaries", ""))
 	var gamma: String = str(info.get("gamma", ""))
 	var color_parts := PackedStringArray()
-	if not pix_fmt.is_empty():
+	if not hw_pix_fmt.is_empty() and not pix_fmt.is_empty() and hw_pix_fmt != pix_fmt:
+		color_parts.append("%s (%s)" % [hw_pix_fmt, pix_fmt])
+	elif not pix_fmt.is_empty():
 		color_parts.append(pix_fmt)
 	if not primaries.is_empty():
 		color_parts.append(primaries)
@@ -97,7 +100,10 @@ func open_info(file_path: String, info: Dictionary, private_mode: bool, availabl
 		_add_row("音频码率", _format_bitrate(a_bitrate))
 
 	var hwdec: String = str(info.get("hwdec_current", ""))
-	var hwdec_text: String = "硬件解码（%s）" % hwdec if (not hwdec.is_empty() and hwdec != "no") else "软件解码"
+	var hwdec_text: String = "软件解码"
+	if not hwdec.is_empty() and hwdec != "no":
+		var mode_tag: String = "回读" if hwdec.ends_with("-copy") else "零拷贝"
+		hwdec_text = "硬件解码（%s · %s）" % [hwdec, mode_tag]
 	_add_row("解码方式", hwdec_text)
 	_add_row("渲染后端", str(info.get("renderer", "软件渲染")))
 	_add_row("渲染丢帧", "%d 帧" % int(info.get("video_drops", 0)))
