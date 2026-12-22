@@ -2733,29 +2733,30 @@ func _on_recorder_dialog_start(cfg: Dictionary, target_hwnd: int) -> void:
 		ScreenRecorder.save_config(_recorder_config)
 	if str(_recorder_config.get("mode", "")) == ScreenRecorder.MODE_REGION:
 		_pending_record_config = _recorder_config.duplicate(true)
-		_region_selector.open_selector()
+		var mon_info: Dictionary = _recorder.find_monitor(int(_recorder_config.get("monitor_index", 0)))
+		_region_selector.open_selector(mon_info)
 		return
-	_begin_screen_recording(_recorder_config, Rect2i(), target_hwnd)
+	_begin_screen_recording(_recorder_config, Rect2i(), target_hwnd, Rect2i())
 
 
-func _on_region_confirmed(rect: Rect2i) -> void:
+func _on_region_confirmed(global_rect: Rect2i, local_rect: Rect2i) -> void:
 	if _private:
 		return
 	var cfg: Dictionary = _pending_record_config if not _pending_record_config.is_empty() else _recorder_config
 	_pending_record_config = {}
-	_begin_screen_recording(cfg, rect, 0)
+	_begin_screen_recording(cfg, global_rect, 0, local_rect)
 
 
 func _on_region_cancelled() -> void:
 	_pending_record_config = {}
 
 
-func _begin_screen_recording(cfg: Dictionary, region_rect: Rect2i, target_hwnd: int) -> void:
+func _begin_screen_recording(cfg: Dictionary, region_rect: Rect2i, target_hwnd: int, local_region_rect: Rect2i = Rect2i()) -> void:
 	if _private or _recorder == null:
 		return
 	if _media != null and bool(_state.get("loaded", false)) and not bool(_state.get("paused", true)):
 		_media.toggle_pause()
-	var err: String = _recorder.start_recording(cfg, region_rect, target_hwnd)
+	var err: String = _recorder.start_recording(cfg, region_rect, target_hwnd, local_region_rect)
 	if not err.is_empty():
 		_show_notice(err, true)
 		return

@@ -26,6 +26,7 @@
 #include <audioclient.h>
 #include <dwmapi.h>
 #include <mmdeviceapi.h>
+#include "wgc_capture.hpp"
 
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
@@ -501,6 +502,111 @@ inline BOOL CALLBACK enum_windows_proc(HWND hwnd, LPARAM lparam) {
     return TRUE;
 }
 
+struct MonitorEnumContext {
+    Array results;
+    int next_index = 0;
+};
+
+inline BOOL CALLBACK enum_monitors_proc(HMONITOR hmon, HDC, LPRECT, LPARAM lparam) {
+    auto *ctx = reinterpret_cast<MonitorEnumContext *>(lparam);
+    if (!ctx) {
+        return TRUE;
+    }
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hmon, &mi)) {
+        return TRUE;
+    }
+    const int x = mi.rcMonitor.left;
+    const int y = mi.rcMonitor.top;
+    const int w = mi.rcMonitor.right - mi.rcMonitor.left;
+    const int h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    if (w <= 0 || h <= 0) {
+        return TRUE;
+    }
+    const bool primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    const int idx = ctx->next_index++;
+    Dictionary item;
+    item["index"] = idx;
+    item["name"] = String("显示器 ") + String::num_int64(idx + 1) + (primary ? String("（主屏）") : String());
+    item["device"] = wide_to_godot(std::wstring(mi.szDevice));
+    item["x"] = x;
+    item["y"] = y;
+    item["width"] = w;
+    item["height"] = h;
+    item["primary"] = primary;
+    ctx->results.append(item);
+    return TRUE;
+}
+
+inline Array enumerate_dxgi_monitors() {
+    Array results;
+    HMODULE dxgi_dll = LoadLibraryW(L"dxgi.dll");
+    if (dxgi_dll) {
+        using CreateDXGIFactory1Fn = HRESULT(WINAPI *)(REFIID, void **);
+        auto create_factory = reinterpret_cast<CreateDXGIFactory1Fn>(
+                GetProcAddress(dxgi_dll, "CreateDXGIFactory1"));
+        IDXGIFactory1 *factory = nullptr;
+        if (create_factory && SUCCEEDED(create_factory(__uuidof(IDXGIFactory1),
+                    reinterpret_cast<void **>(&factory))) && factory) {
+            // Enumerate outputs on adapter 0 first so `index` matches FFmpeg ddagrab output_idx=N.
+            IDXGIAdapter1 *adapter = nullptr;
+            for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+                if (!adapter) {
+                    continue;
+                }
+                UINT out_idx = 0;
+                IDXGIOutput *output = nullptr;
+                while (adapter->EnumOutputs(out_idx, &output) != DXGI_ERROR_NOT_FOUND) {
+                    if (output) {
+                        DXGI_OUTPUT_DESC desc{};
+                        if (SUCCEEDED(output->GetDesc(&desc)) && desc.AttachedToDesktop) {
+                            const int x = desc.DesktopCoordinates.left;
+                            const int y = desc.DesktopCoordinates.top;
+                            const int w = desc.DesktopCoordinates.right - desc.DesktopCoordinates.left;
+                            const int h = desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top;
+                            if (w > 0 && h > 0) {
+                                bool primary = false;
+                                MONITORINFO mi{};
+                                mi.cbSize = sizeof(mi);
+                                if (desc.Monitor && GetMonitorInfoW(desc.Monitor, &mi)) {
+                                    primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+                                }
+                                const int disp_num = static_cast<int>(results.size()) + 1;
+                                Dictionary item;
+                                item["index"] = static_cast<int>(out_idx);
+                                item["name"] = String("显示器 ") + String::num_int64(disp_num) +
+                                        (primary ? String("（主屏）") : String());
+                                item["device"] = wide_to_godot(std::wstring(desc.DeviceName));
+                                item["x"] = x;
+                                item["y"] = y;
+                                item["width"] = w;
+                                item["height"] = h;
+                                item["primary"] = primary;
+                                results.append(item);
+                            }
+                        }
+                        output->Release();
+                    }
+                    ++out_idx;
+                }
+                adapter->Release();
+                if (!results.is_empty()) {
+                    break;
+                }
+            }
+            factory->Release();
+        }
+        FreeLibrary(dxgi_dll);
+    }
+    if (results.is_empty()) {
+        MonitorEnumContext ctx;
+        EnumDisplayMonitors(nullptr, nullptr, &enum_monitors_proc, reinterpret_cast<LPARAM>(&ctx));
+        return ctx.results;
+    }
+    return results;
+}
+
 } // namespace iplay_rec
 
 class IplayRecorder : public RefCounted {
@@ -510,6 +616,7 @@ class IplayRecorder : public RefCounted {
     HANDLE stdin_write = nullptr;
     HANDLE job_handle = nullptr;
     iplay_rec::AudioPipeMixer audio_mixer;
+    iplay_wgc::WgcWindowPipeCapture wgc_capture;
     bool hotkey_was_down = false;
     bool active_session = false;
     std::string last_error;
@@ -539,71 +646,9 @@ class IplayRecorder : public RefCounted {
         active_session = false;
     }
 
-protected:
-    static void _bind_methods() {
-        ClassDB::bind_method(D_METHOD("list_windows"), &IplayRecorder::list_windows);
-        ClassDB::bind_method(D_METHOD("set_window_exclude_from_capture", "hwnd", "exclude"),
-                &IplayRecorder::set_window_exclude_from_capture);
-        ClassDB::bind_method(D_METHOD("poll_stop_hotkey"), &IplayRecorder::poll_stop_hotkey);
-        ClassDB::bind_method(D_METHOD("start_segment", "ffmpeg_path", "video_args", "output_args",
-                "working_dir", "capture_sys_audio", "capture_mic"), &IplayRecorder::start_segment);
-        ClassDB::bind_method(D_METHOD("stop_segment", "timeout_ms"), &IplayRecorder::stop_segment, DEFVAL(8000));
-        ClassDB::bind_method(D_METHOD("is_recording"), &IplayRecorder::is_recording);
-        ClassDB::bind_method(D_METHOD("set_mic_muted", "muted"), &IplayRecorder::set_mic_muted);
-        ClassDB::bind_method(D_METHOD("get_audio_level"), &IplayRecorder::get_audio_level);
-        ClassDB::bind_method(D_METHOD("get_last_error"), &IplayRecorder::get_last_error);
-        ClassDB::bind_method(D_METHOD("shutdown"), &IplayRecorder::shutdown);
-    }
-
-public:
-    ~IplayRecorder() override {
-        shutdown();
-        if (job_handle) {
-            CloseHandle(job_handle);
-            job_handle = nullptr;
-        }
-    }
-
-    void shutdown() {
-        stop_segment(3000);
-    }
-
-    Array list_windows() {
-        iplay_rec::WindowEnumContext ctx;
-        ctx.self_pid = GetCurrentProcessId();
-        EnumWindows(&iplay_rec::enum_windows_proc, reinterpret_cast<LPARAM>(&ctx));
-        return ctx.results;
-    }
-
-    bool set_window_exclude_from_capture(int64_t hwnd_val, bool exclude) {
-        if (hwnd_val == 0) {
-            return false;
-        }
-        HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
-        if (!IsWindow(hwnd)) {
-            return false;
-        }
-        const DWORD affinity = exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
-        return SetWindowDisplayAffinity(hwnd, affinity) != FALSE;
-    }
-
-    // Edge-triggered global Ctrl+Shift+R check without installing system hooks.
-    bool poll_stop_hotkey() {
-        const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-        const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-        const bool key_r = (GetAsyncKeyState('R') & 0x8000) != 0;
-        const bool down = ctrl && shift && key_r;
-        const bool triggered = down && !hotkey_was_down;
-        hotkey_was_down = down;
-        return triggered;
-    }
-
-    bool start_segment(const String &ffmpeg_path, const PackedStringArray &video_args,
+    bool spawn_ffmpeg_process(const String &ffmpeg_path, const PackedStringArray &video_args,
             const PackedStringArray &output_args, const String &working_dir,
             bool capture_sys_audio, bool capture_mic) {
-        stop_segment(3000);
-        last_error.clear();
-
         const std::wstring exe_w = iplay_rec::utf8_to_wide(ffmpeg_path);
         if (exe_w.empty()) {
             last_error = "FFmpeg executable path is empty.";
@@ -710,8 +755,130 @@ public:
         return true;
     }
 
+protected:
+    static void _bind_methods() {
+        ClassDB::bind_method(D_METHOD("list_monitors"), &IplayRecorder::list_monitors);
+        ClassDB::bind_method(D_METHOD("list_windows"), &IplayRecorder::list_windows);
+        ClassDB::bind_method(D_METHOD("set_window_exclude_from_capture", "hwnd", "exclude"),
+                &IplayRecorder::set_window_exclude_from_capture);
+        ClassDB::bind_method(D_METHOD("poll_stop_hotkey"), &IplayRecorder::poll_stop_hotkey);
+        ClassDB::bind_method(D_METHOD("start_segment", "ffmpeg_path", "video_args", "output_args",
+                "working_dir", "capture_sys_audio", "capture_mic"), &IplayRecorder::start_segment);
+        ClassDB::bind_method(D_METHOD("start_wgc_segment", "ffmpeg_path", "hwnd", "fps", "draw_mouse",
+                "output_args", "working_dir", "capture_sys_audio", "capture_mic"),
+                &IplayRecorder::start_wgc_segment);
+        ClassDB::bind_method(D_METHOD("stop_segment", "timeout_ms"), &IplayRecorder::stop_segment, DEFVAL(8000));
+        ClassDB::bind_method(D_METHOD("is_recording"), &IplayRecorder::is_recording);
+        ClassDB::bind_method(D_METHOD("set_mic_muted", "muted"), &IplayRecorder::set_mic_muted);
+        ClassDB::bind_method(D_METHOD("get_audio_level"), &IplayRecorder::get_audio_level);
+        ClassDB::bind_method(D_METHOD("get_last_error"), &IplayRecorder::get_last_error);
+        ClassDB::bind_method(D_METHOD("shutdown"), &IplayRecorder::shutdown);
+    }
+
+public:
+    ~IplayRecorder() override {
+        shutdown();
+        if (job_handle) {
+            CloseHandle(job_handle);
+            job_handle = nullptr;
+        }
+    }
+
+    void shutdown() {
+        stop_segment(3000);
+    }
+
+    Array list_monitors() {
+        return iplay_rec::enumerate_dxgi_monitors();
+    }
+
+    Array list_windows() {
+        iplay_rec::WindowEnumContext ctx;
+        ctx.self_pid = GetCurrentProcessId();
+        EnumWindows(&iplay_rec::enum_windows_proc, reinterpret_cast<LPARAM>(&ctx));
+        return ctx.results;
+    }
+
+    bool set_window_exclude_from_capture(int64_t hwnd_val, bool exclude) {
+        if (hwnd_val == 0) {
+            return false;
+        }
+        HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
+        if (!IsWindow(hwnd)) {
+            return false;
+        }
+        const DWORD affinity = exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
+        return SetWindowDisplayAffinity(hwnd, affinity) != FALSE;
+    }
+
+    // Edge-triggered global Ctrl+Shift+R check without installing system hooks.
+    bool poll_stop_hotkey() {
+        const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool key_r = (GetAsyncKeyState('R') & 0x8000) != 0;
+        const bool down = ctrl && shift && key_r;
+        const bool triggered = down && !hotkey_was_down;
+        hotkey_was_down = down;
+        return triggered;
+    }
+
+    bool start_segment(const String &ffmpeg_path, const PackedStringArray &video_args,
+            const PackedStringArray &output_args, const String &working_dir,
+            bool capture_sys_audio, bool capture_mic) {
+        stop_segment(3000);
+        last_error.clear();
+        return spawn_ffmpeg_process(ffmpeg_path, video_args, output_args, working_dir,
+                capture_sys_audio, capture_mic);
+    }
+
+    bool start_wgc_segment(const String &ffmpeg_path, int64_t hwnd_val, int fps, bool draw_mouse,
+            const PackedStringArray &output_args, const String &working_dir,
+            bool capture_sys_audio, bool capture_mic) {
+        stop_segment(3000);
+        last_error.clear();
+
+        if (hwnd_val == 0) {
+            last_error = "Invalid window handle for WGC capture.";
+            return false;
+        }
+        HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
+        std::wstring video_pipe;
+        int cap_w = 0;
+        int cap_h = 0;
+        if (!wgc_capture.start(hwnd, fps, draw_mouse, video_pipe, cap_w, cap_h)) {
+            last_error = "Windows Graphics Capture initialization failed.";
+            return false;
+        }
+
+        PackedStringArray video_args;
+        video_args.append("-hide_banner");
+        video_args.append("-v");
+        video_args.append("error");
+        video_args.append("-y");
+        video_args.append("-thread_queue_size");
+        video_args.append("64");
+        video_args.append("-f");
+        video_args.append("rawvideo");
+        video_args.append("-pixel_format");
+        video_args.append("bgra");
+        video_args.append("-video_size");
+        video_args.append(String::num_int64(cap_w) + "x" + String::num_int64(cap_h));
+        video_args.append("-framerate");
+        video_args.append(String::num_int64(std::clamp(fps, 10, 120)));
+        video_args.append("-i");
+        video_args.append(iplay_rec::wide_to_godot(video_pipe));
+
+        if (!spawn_ffmpeg_process(ffmpeg_path, video_args, output_args, working_dir,
+                    capture_sys_audio, capture_mic)) {
+            wgc_capture.stop();
+            return false;
+        }
+        return true;
+    }
+
     int stop_segment(int timeout_ms = 8000) {
         if (!proc_handle) {
+            wgc_capture.stop();
             audio_mixer.stop();
             cleanup_handles();
             return 0;
@@ -723,7 +890,8 @@ public:
             CloseHandle(stdin_write);
             stdin_write = nullptr;
         }
-        // Stop audio pipe so FFmpeg observes audio EOF immediately alongside 'q'.
+        // Stop video and audio pipes so FFmpeg observes clean EOF alongside 'q'.
+        wgc_capture.stop();
         audio_mixer.stop();
 
         const DWORD wait_ms = timeout_ms > 0 ? static_cast<DWORD>(timeout_ms) : 8000U;
@@ -747,6 +915,7 @@ public:
             return true;
         }
         // Process exited unexpectedly.
+        wgc_capture.stop();
         audio_mixer.stop();
         cleanup_handles();
         return false;

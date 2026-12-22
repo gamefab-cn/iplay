@@ -880,7 +880,13 @@ func _check_screen_recorder(app: Control, media: Object) -> bool:
 			str(rec_btn_disabled), str(rec_hint_shown), str(rec_ctx_disabled), str(open_blocked)
 		])
 
-	# 3. Normal mode opens RecorderDialog cleanly and enumerates windows without crashing.
+	# 3. Normal mode opens RecorderDialog cleanly and enumerates monitors & windows without crashing.
+	var monitors: Array = recorder.list_monitors()
+	if monitors.is_empty() or not (monitors[0] is Dictionary) or int(monitors[0].get("width", 0)) <= 0:
+		return _fail_check("ScreenRecorder.list_monitors() returned invalid monitor list: " + str(monitors))
+	var native_rec: Object = recorder.get("_native")
+	if native_rec == null or not native_rec.has_method("start_wgc_segment") or not native_rec.has_method("list_monitors"):
+		return _fail_check("IplayRecorder missing start_wgc_segment or list_monitors bindings.")
 	var windows: Array = recorder.list_windows()
 	if not (windows is Array):
 		return _fail_check("IplayRecorder.list_windows() did not return an Array.")
@@ -898,6 +904,7 @@ func _check_screen_recorder(app: Control, media: Object) -> bool:
 	var tmp_cfg: String = OS.get_user_data_dir().path_join("test_rec_cfg_%d.json" % OS.get_process_id())
 	if not ScreenRecorder.save_config({
 		"mode": ScreenRecorder.MODE_WINDOW,
+		"monitor_index": 1,
 		"fps": 30,
 		"codec": "hevc",
 		"quality": "ultra",
@@ -910,7 +917,8 @@ func _check_screen_recorder(app: Control, media: Object) -> bool:
 		return _fail_check("Failed to save screen recorder config.")
 	var reloaded: Dictionary = ScreenRecorder.load_config(tmp_cfg)
 	DirAccess.remove_absolute(tmp_cfg)
-	if str(reloaded.get("mode", "")) != ScreenRecorder.MODE_WINDOW or int(reloaded.get("fps", 0)) != 30 \
+	if str(reloaded.get("mode", "")) != ScreenRecorder.MODE_WINDOW or int(reloaded.get("monitor_index", -1)) != 1 \
+			or int(reloaded.get("fps", 0)) != 30 \
 			or str(reloaded.get("codec", "")) != "hevc" or str(reloaded.get("quality", "")) != "ultra" \
 			or not bool(reloaded.get("mic_audio", false)) or bool(reloaded.get("draw_mouse", true)):
 		return _fail_check("Screen recorder config persistence mismatch: " + str(reloaded))

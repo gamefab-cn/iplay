@@ -8,6 +8,7 @@ const ScreenRecorder = preload("res://screen_recorder.gd")
 
 var _recorder: ScreenRecorder
 var _config: Dictionary = {}
+var _monitors: Array = []
 var _windows: Array = []
 var _selected_hwnd := 0
 
@@ -15,6 +16,8 @@ var _mode_full_btn: Button
 var _mode_region_btn: Button
 var _mode_window_btn: Button
 var _target_hint: Label
+var _monitor_section: HBoxContainer
+var _monitor_opt: OptionButton
 var _window_section: VBoxContainer
 var _window_list: ItemList
 var _sys_audio_chk: CheckButton
@@ -31,10 +34,10 @@ var _start_btn: Button
 
 
 func _ready() -> void:
-	title = "屏幕录制"
+	title = "Windows 屏幕录制"
 	ok_button_text = "取消"
 	exclusive = false
-	min_size = Vector2i(460, 460)
+	min_size = Vector2i(460, 480)
 
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -79,13 +82,31 @@ func _ready() -> void:
 	mode_row.add_child(_mode_window_btn)
 	root.add_child(mode_row)
 
+	# 1a. Multi-monitor selector (shown in fullscreen & region modes)
+	_monitor_section = HBoxContainer.new()
+	_monitor_section.add_theme_constant_override("separation", 8)
+	var mon_lbl := Label.new()
+	mon_lbl.text = "目标显示器"
+	mon_lbl.theme_type_variation = &"MutedHint"
+	mon_lbl.custom_minimum_size = Vector2(74, 0)
+	_monitor_section.add_child(mon_lbl)
+	_monitor_opt = OptionButton.new()
+	_monitor_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_monitor_opt.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < _monitors.size():
+			_config["monitor_index"] = int(_monitors[idx].get("index", 0))
+			_sync_mode_ui()
+	)
+	_monitor_section.add_child(_monitor_opt)
+	root.add_child(_monitor_section)
+
 	# 1b. Application window selector (shown in window mode)
 	_window_section = VBoxContainer.new()
 	_window_section.visible = false
 	_window_section.add_theme_constant_override("separation", 6)
 	var win_head := HBoxContainer.new()
 	var win_lbl := Label.new()
-	win_lbl.text = "选择目标窗口（自动排除 iplay 自身）"
+	win_lbl.text = "WGC 窗口捕获（支持游戏/浏览器，已排除 iplay）"
 	win_lbl.theme_type_variation = &"MutedHint"
 	win_head.add_child(win_lbl)
 	var win_spacer := Control.new()
@@ -219,12 +240,13 @@ func _ready() -> void:
 func open_dialog(recorder: ScreenRecorder, cfg: Dictionary, available: Vector2i) -> void:
 	_recorder = recorder
 	_config = ScreenRecorder.normalize_config(cfg)
+	_refresh_monitors()
 	_apply_config_to_controls()
 	_refresh_windows()
 	_sync_mode_ui()
 
 	content_scale_factor = 1.0
-	var target := Vector2i(490, 560 if str(_config.get("mode", "")) == ScreenRecorder.MODE_WINDOW else 460)
+	var target := Vector2i(496, 580 if str(_config.get("mode", "")) == ScreenRecorder.MODE_WINDOW else 500)
 	if available.x > 0 and available.y > 0:
 		target = target.min(available).max(Vector2i(360, 340))
 	size = target
@@ -242,6 +264,8 @@ func _make_mode_button(label_text: String, mode_id: String) -> Button:
 		_config["mode"] = mode_id
 		if mode_id == ScreenRecorder.MODE_WINDOW:
 			_refresh_windows()
+		else:
+			_refresh_monitors()
 		_sync_mode_ui()
 	)
 	return btn
@@ -261,6 +285,25 @@ func _wrap_param(title_text: String, control: Control) -> PanelContainer:
 	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_child(control)
 	return card
+
+
+func _refresh_monitors() -> void:
+	_monitor_opt.clear()
+	_monitors = _recorder.list_monitors() if _recorder != null else []
+	var desired_idx: int = int(_config.get("monitor_index", 0))
+	var selected_pos := 0
+	for i in range(_monitors.size()):
+		var m: Dictionary = _monitors[i]
+		var idx: int = int(m.get("index", i))
+		var name_text: String = str(m.get("name", "显示器 %d" % (i + 1)))
+		var w: int = int(m.get("width", 0))
+		var h: int = int(m.get("height", 0))
+		_monitor_opt.add_item("%s · %d×%d" % [name_text, w, h], idx)
+		if idx == desired_idx:
+			selected_pos = i
+	if not _monitors.is_empty():
+		_monitor_opt.select(selected_pos)
+		_config["monitor_index"] = int(_monitors[selected_pos].get("index", 0))
 
 
 func _apply_config_to_controls() -> void:
@@ -328,23 +371,24 @@ func _sync_mode_ui() -> void:
 	_mode_full_btn.set_pressed_no_signal(mode == ScreenRecorder.MODE_FULLSCREEN)
 	_mode_region_btn.set_pressed_no_signal(mode == ScreenRecorder.MODE_REGION)
 	_mode_window_btn.set_pressed_no_signal(mode == ScreenRecorder.MODE_WINDOW)
+	_monitor_section.visible = mode != ScreenRecorder.MODE_WINDOW
 	_window_section.visible = mode == ScreenRecorder.MODE_WINDOW
 
 	if mode == ScreenRecorder.MODE_FULLSCREEN:
-		var scr_size: Vector2i = DisplayServer.screen_get_size() if DisplayServer.get_screen_count() > 0 else Vector2i(1920, 1080)
-		_target_hint.text = "主显示器 · %d×%d" % [scr_size.x, scr_size.y]
+		var m_info: Dictionary = _recorder.find_monitor(int(_config.get("monitor_index", 0))) if _recorder != null else {}
+		_target_hint.text = "DXGI 硬件采集 · %d×%d" % [int(m_info.get("width", 1920)), int(m_info.get("height", 1080))]
 		_start_btn.text = "开始录制（全屏）"
 		_start_btn.disabled = false
 	elif mode == ScreenRecorder.MODE_REGION:
-		_target_hint.text = "拖拽框选任意区域（自动偶数对齐）"
+		_target_hint.text = "DXGI 硬件裁剪 · 自动偶数对齐"
 		_start_btn.text = "进入区域框选…"
 		_start_btn.disabled = false
 	else:
 		if _selected_hwnd != 0:
-			var label := "已选择目标窗口"
+			var label := "WGC 窗口捕获"
 			for w in _windows:
 				if int(w.get("hwnd", 0)) == _selected_hwnd:
-					label = "%s · %d×%d" % [str(w.get("process", "")), int(w.get("width", 0)), int(w.get("height", 0))]
+					label = "WGC · %s · %d×%d" % [str(w.get("process", "")), int(w.get("width", 0)), int(w.get("height", 0))]
 					break
 			_target_hint.text = label
 			_start_btn.disabled = false
@@ -361,6 +405,8 @@ func _choose_output_dir() -> void:
 
 func _collect_config() -> Dictionary:
 	var cfg: Dictionary = _config.duplicate(true)
+	if _monitor_opt.item_count > 0 and _monitor_opt.selected >= 0:
+		cfg["monitor_index"] = _monitor_opt.get_selected_id()
 	cfg["sys_audio"] = _sys_audio_chk.button_pressed
 	cfg["mic_audio"] = _mic_audio_chk.button_pressed
 	cfg["draw_mouse"] = _mouse_chk.button_pressed

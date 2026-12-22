@@ -29,6 +29,12 @@
 #include <d3d12.h>
 #include <d3d11_4.h>
 #include <dxgi1_4.h>
+#include <roapi.h>
+#include <windows.foundation.h>
+#include <windows.graphics.capture.h>
+#include <windows.graphics.capture.interop.h>
+#include <windows.graphics.directx.direct3d11.h>
+#include <windows.graphics.directx.direct3d11.interop.h>
 
 using namespace godot;
 

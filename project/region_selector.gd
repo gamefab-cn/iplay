@@ -1,7 +1,7 @@
 class_name RegionSelector
 extends Window
 
-signal region_confirmed(rect: Rect2i)
+signal region_confirmed(global_rect: Rect2i, local_rect: Rect2i)
 signal cancelled
 
 const UiTheme = preload("res://ui_theme.gd")
@@ -87,9 +87,12 @@ func _ready() -> void:
 	window_input.connect(_on_window_input)
 
 
-func open_selector(screen_index: int = -1) -> void:
-	var scr: int = screen_index if screen_index >= 0 else DisplayServer.get_primary_screen()
-	if DisplayServer.get_screen_count() > 0:
+func open_selector(monitor_info: Dictionary = {}) -> void:
+	if not monitor_info.is_empty() and int(monitor_info.get("width", 0)) > 0 and int(monitor_info.get("height", 0)) > 0:
+		_screen_origin = Vector2i(int(monitor_info.get("x", 0)), int(monitor_info.get("y", 0)))
+		_screen_size = Vector2i(int(monitor_info.get("width", 1920)), int(monitor_info.get("height", 1080)))
+	elif DisplayServer.get_screen_count() > 0:
+		var scr: int = DisplayServer.get_primary_screen()
 		_screen_origin = DisplayServer.screen_get_position(scr)
 		_screen_size = DisplayServer.screen_get_size(scr)
 	else:
@@ -191,7 +194,7 @@ func _on_canvas_input(event: InputEvent) -> void:
 
 
 func _update_toolbar_pos() -> void:
-	var aligned: Rect2i = _current_screen_rect()
+	var aligned: Rect2i = _current_local_rect()
 	_size_label.text = "%d × %d" % [aligned.size.x, aligned.size.y]
 	var tb_size: Vector2 = _toolbar.get_combined_minimum_size()
 	var tx: float = clampf(_sel_rect.end.x - tb_size.x, 12.0, float(_screen_size.x) - tb_size.x - 12.0)
@@ -221,20 +224,23 @@ func _draw_overlay() -> void:
 		_canvas.draw_circle(pt, 5.0, UiTheme.ACCENT)
 
 
-func _current_screen_rect() -> Rect2i:
-	var raw := Rect2i(
-		_screen_origin.x + roundi(_sel_rect.position.x),
-		_screen_origin.y + roundi(_sel_rect.position.y),
-		roundi(_sel_rect.size.x),
-		roundi(_sel_rect.size.y)
-	)
-	return ScreenRecorder.align_even_rect(raw)
+func _current_local_rect() -> Rect2i:
+	var lx: int = clampi(roundi(_sel_rect.position.x), 0, maxi(0, _screen_size.x - 2))
+	var ly: int = clampi(roundi(_sel_rect.position.y), 0, maxi(0, _screen_size.y - 2))
+	var lw: int = clampi(roundi(_sel_rect.size.x), 2, maxi(2, _screen_size.x - lx))
+	var lh: int = clampi(roundi(_sel_rect.size.y), 2, maxi(2, _screen_size.y - ly))
+	return ScreenRecorder.align_even_rect(Rect2i(lx, ly, lw, lh))
+
+
+func _current_global_rect(local_r: Rect2i) -> Rect2i:
+	return Rect2i(_screen_origin.x + local_r.position.x, _screen_origin.y + local_r.position.y, local_r.size.x, local_r.size.y)
 
 
 func _confirm() -> void:
-	var rect: Rect2i = _current_screen_rect()
+	var local_r: Rect2i = _current_local_rect()
+	var global_r: Rect2i = _current_global_rect(local_r)
 	hide()
-	region_confirmed.emit(rect)
+	region_confirmed.emit(global_r, local_r)
 
 
 func _cancel() -> void:

@@ -33,13 +33,14 @@ var _segment_paths := PackedStringArray()
 var _temp_dir := ""
 var _final_output_path := ""
 var _active_encoder := ""
+var _capture_backend := ""
 var _elapsed_before_segment := 0.0
 var _segment_start_msec := 0
 var _countdown_remaining := 0
 var _countdown_accum := 0.0
 var _mic_muted := false
 var _encoder_cache: Dictionary = {}
-var _ddagrab_available := -1 # -1 unknown, 0 no, 1 yes
+var _ddagrab_cache: Dictionary = {}
 
 
 static func default_output_dir() -> String:
@@ -51,6 +52,7 @@ static func default_output_dir() -> String:
 static func default_config() -> Dictionary:
 	return {
 		"mode": MODE_FULLSCREEN,
+		"monitor_index": 0,
 		"fps": 60,
 		"codec": "h264",
 		"quality": "high",
@@ -68,6 +70,7 @@ static func normalize_config(raw: Dictionary) -> Dictionary:
 	var mode: String = str(raw.get("mode", MODE_FULLSCREEN))
 	if mode in [MODE_FULLSCREEN, MODE_REGION, MODE_WINDOW]:
 		cfg["mode"] = mode
+	cfg["monitor_index"] = maxi(0, int(raw.get("monitor_index", 0)))
 	var fps: int = int(raw.get("fps", 60))
 	if fps in [30, 60, 120]:
 		cfg["fps"] = fps
@@ -151,6 +154,10 @@ func is_recording_or_paused() -> bool:
 	return _state == STATE_RECORDING or _state == STATE_PAUSED
 
 
+func get_capture_backend() -> String:
+	return _capture_backend
+
+
 func get_elapsed_seconds() -> float:
 	if _state == STATE_RECORDING:
 		return _elapsed_before_segment + float(maxi(0, Time.get_ticks_msec() - _segment_start_msec)) / 1000.0
@@ -171,6 +178,49 @@ func set_mic_muted(muted: bool) -> void:
 	_mic_muted = muted
 	if _native != null:
 		_native.set_mic_muted(muted)
+
+
+func list_monitors() -> Array:
+	if _native != null:
+		var result: Variant = _native.list_monitors()
+		if result is Array and not result.is_empty():
+			return result
+	var fallback: Array = []
+	var count: int = DisplayServer.get_screen_count()
+	if count > 0:
+		var primary_idx: int = DisplayServer.get_primary_screen()
+		for i in range(count):
+			var pos: Vector2i = DisplayServer.screen_get_position(i)
+			var sz: Vector2i = DisplayServer.screen_get_size(i)
+			var is_primary: bool = i == primary_idx
+			fallback.append({
+				"index": i,
+				"name": "显示器 %d%s" % [i + 1, "（主屏）" if is_primary else ""],
+				"x": pos.x,
+				"y": pos.y,
+				"width": sz.x,
+				"height": sz.y,
+				"primary": is_primary,
+			})
+	else:
+		fallback.append({
+			"index": 0,
+			"name": "显示器 1（主屏）",
+			"x": 0,
+			"y": 0,
+			"width": 1920,
+			"height": 1080,
+			"primary": true,
+		})
+	return fallback
+
+
+func find_monitor(monitor_index: int) -> Dictionary:
+	var monitors: Array = list_monitors()
+	for m in monitors:
+		if m is Dictionary and int(m.get("index", -1)) == monitor_index:
+			return m
+	return monitors[0] if not monitors.is_empty() else {"index": 0, "name": "显示器 1（主屏）", "x": 0, "y": 0, "width": 1920, "height": 1080, "primary": true}
 
 
 func list_windows() -> Array:
@@ -215,7 +265,7 @@ func resolve_video_encoder(codec_pref: String) -> String:
 	return "mpeg4"
 
 
-func start_recording(cfg: Dictionary, region_rect: Rect2i = Rect2i(), target_hwnd: int = 0) -> String:
+func start_recording(cfg: Dictionary, region_rect: Rect2i = Rect2i(), target_hwnd: int = 0, local_region_rect: Rect2i = Rect2i()) -> String:
 	if _state != STATE_IDLE:
 		return "当前已有录屏任务正在进行。"
 	if not is_available():
@@ -229,12 +279,28 @@ func start_recording(cfg: Dictionary, region_rect: Rect2i = Rect2i(), target_hwn
 	if mode == MODE_WINDOW and target_hwnd == 0:
 		return "请先选择要录制的应用窗口。"
 
+	var monitor: Dictionary = find_monitor(int(normalized.get("monitor_index", 0)))
 	_active_config = normalized.duplicate(true)
+	_active_config["monitor_index"] = int(monitor.get("index", 0))
+	_active_config["monitor_info"] = monitor
 	_active_config["region_rect"] = align_even_rect(region_rect) if mode == MODE_REGION else Rect2i()
+	if mode == MODE_REGION:
+		var local_r: Rect2i = local_region_rect
+		if local_r.size.x < 2 or local_r.size.y < 2:
+			local_r = Rect2i(
+				maxi(0, region_rect.position.x - int(monitor.get("x", 0))),
+				maxi(0, region_rect.position.y - int(monitor.get("y", 0))),
+				region_rect.size.x,
+				region_rect.size.y
+			)
+		_active_config["local_region_rect"] = align_even_rect(local_r)
+	else:
+		_active_config["local_region_rect"] = Rect2i()
 	_active_config["target_hwnd"] = target_hwnd
 	_segment_paths = PackedStringArray()
 	_elapsed_before_segment = 0.0
 	_mic_muted = false
+	_capture_backend = ""
 	_active_encoder = resolve_video_encoder(str(_active_config["codec"]))
 
 	var stamp: String = Time.get_datetime_string_from_system().replace(":", "").replace("-", "").replace("T", "_")
@@ -318,7 +384,8 @@ func stop_recording() -> String:
 	if out_file != null:
 		final_size = out_file.get_length()
 		out_file.close()
-	recording_finished.emit(_final_output_path, total_duration, final_size, _active_encoder)
+	var encoder_tag: String = ("%s · %s" % [_capture_backend, _active_encoder]) if not _capture_backend.is_empty() else _active_encoder
+	recording_finished.emit(_final_output_path, total_duration, final_size, encoder_tag)
 	return _final_output_path
 
 
@@ -357,13 +424,29 @@ func _process(delta: float) -> void:
 func _begin_segment() -> String:
 	var seg_index: int = _segment_paths.size()
 	var seg_path: String = _temp_dir.path_join("seg_%03d.mp4" % seg_index)
-	var video_args: PackedStringArray = _build_video_args(_active_config)
 	var output_args: PackedStringArray = _build_output_args(_active_config, _active_encoder, seg_path)
 	var sys_audio: bool = bool(_active_config.get("sys_audio", true))
 	var mic_audio: bool = bool(_active_config.get("mic_audio", false))
-	var started: bool = bool(_native.start_segment(
-		_ffmpeg_exe_path(), video_args, output_args, _runtime_dir, sys_audio, mic_audio
-	))
+	var mode: String = str(_active_config.get("mode", MODE_FULLSCREEN))
+	var started := false
+
+	# Window mode: prefer Windows Graphics Capture (WGC) for GPU-accelerated windows/browsers/games.
+	if mode == MODE_WINDOW and DisplayServer.get_name() != "headless":
+		var hwnd: int = int(_active_config.get("target_hwnd", 0))
+		var fps: int = int(_active_config.get("fps", 60))
+		var draw_mouse: bool = bool(_active_config.get("draw_mouse", true))
+		started = bool(_native.start_wgc_segment(
+			_ffmpeg_exe_path(), hwnd, fps, draw_mouse, output_args, _runtime_dir, sys_audio, mic_audio
+		))
+		if started:
+			_capture_backend = "WGC"
+
+	if not started:
+		var video_args: PackedStringArray = _build_video_args(_active_config)
+		started = bool(_native.start_segment(
+			_ffmpeg_exe_path(), video_args, output_args, _runtime_dir, sys_audio, mic_audio
+		))
+
 	if not started:
 		var reason: String = str(_native.get_last_error())
 		return "无法启动录屏进程：" + (reason if not reason.is_empty() else "未知错误")
@@ -378,9 +461,12 @@ func _build_video_args(cfg: Dictionary) -> PackedStringArray:
 	var fps: int = int(cfg.get("fps", 60))
 	var draw_mouse: String = "1" if bool(cfg.get("draw_mouse", true)) else "0"
 	var mode: String = str(cfg.get("mode", MODE_FULLSCREEN))
+	var monitor_idx: int = int(cfg.get("monitor_index", 0))
+	var monitor: Dictionary = cfg.get("monitor_info", find_monitor(monitor_idx))
 	var args := PackedStringArray(["-hide_banner", "-v", "error", "-y"])
 
 	if mode == MODE_WINDOW:
+		_capture_backend = "GDI"
 		var hwnd: int = int(cfg.get("target_hwnd", 0))
 		args.append_array(PackedStringArray([
 			"-thread_queue_size", "512",
@@ -392,6 +478,18 @@ func _build_video_args(cfg: Dictionary) -> PackedStringArray:
 		return args
 
 	if mode == MODE_REGION:
+		var local_rect: Rect2i = align_even_rect(cfg.get("local_region_rect", Rect2i(0, 0, 1280, 720)))
+		if _can_use_ddagrab(monitor_idx):
+			_capture_backend = "DXGI"
+			args.append_array(PackedStringArray([
+				"-f", "lavfi",
+				"-i", "ddagrab=output_idx=%d:offset_x=%d:offset_y=%d:video_size=%dx%d:framerate=%d:draw_mouse=%s,hwdownload,format=bgra" % [
+					monitor_idx, local_rect.position.x, local_rect.position.y,
+					local_rect.size.x, local_rect.size.y, fps, draw_mouse
+				],
+			]))
+			return args
+		_capture_backend = "GDI"
 		var rect: Rect2i = align_even_rect(cfg.get("region_rect", Rect2i(0, 0, 1280, 720)))
 		args.append_array(PackedStringArray([
 			"-thread_queue_size", "512",
@@ -405,21 +503,32 @@ func _build_video_args(cfg: Dictionary) -> PackedStringArray:
 		]))
 		return args
 
-	# Fullscreen: prefer DXGI ddagrab when available, fallback cleanly to gdigrab desktop.
-	if _can_use_ddagrab():
+	# Fullscreen: prefer DXGI ddagrab on selected monitor, fallback cleanly to monitor-scoped gdigrab.
+	if _can_use_ddagrab(monitor_idx):
+		_capture_backend = "DXGI"
 		args.append_array(PackedStringArray([
 			"-f", "lavfi",
-			"-i", "ddagrab=framerate=%d:draw_mouse=%s,hwdownload,format=bgra" % [fps, draw_mouse],
+			"-i", "ddagrab=output_idx=%d:framerate=%d:draw_mouse=%s,hwdownload,format=bgra" % [monitor_idx, fps, draw_mouse],
 		]))
 		return args
 
+	_capture_backend = "GDI"
+	var mon_w: int = int(monitor.get("width", 0))
+	var mon_h: int = int(monitor.get("height", 0))
 	args.append_array(PackedStringArray([
 		"-thread_queue_size", "512",
 		"-f", "gdigrab",
 		"-framerate", str(fps),
 		"-draw_mouse", draw_mouse,
-		"-i", "desktop",
 	]))
+	if mon_w > 0 and mon_h > 0:
+		var aligned_mon: Rect2i = align_even_rect(Rect2i(int(monitor.get("x", 0)), int(monitor.get("y", 0)), mon_w, mon_h))
+		args.append_array(PackedStringArray([
+			"-offset_x", str(aligned_mon.position.x),
+			"-offset_y", str(aligned_mon.position.y),
+			"-video_size", "%dx%d" % [aligned_mon.size.x, aligned_mon.size.y],
+		]))
+	args.append_array(PackedStringArray(["-i", "desktop"]))
 	return args
 
 
@@ -449,24 +558,25 @@ func _build_output_args(cfg: Dictionary, encoder: String, out_path: String) -> P
 	return args
 
 
-func _can_use_ddagrab() -> bool:
-	if _ddagrab_available != -1:
-		return _ddagrab_available == 1
+func _can_use_ddagrab(output_idx: int = 0) -> bool:
+	if _ddagrab_cache.has(output_idx):
+		return bool(_ddagrab_cache[output_idx])
 	if DisplayServer.get_name() == "headless" or _media == null:
-		_ddagrab_available = 0
+		_ddagrab_cache[output_idx] = false
 		return false
 	var ffmpeg_exe: String = _ffmpeg_exe_path()
 	if not FileAccess.file_exists(ffmpeg_exe):
-		_ddagrab_available = 0
+		_ddagrab_cache[output_idx] = false
 		return false
 	var args := PackedStringArray([
 		"-hide_banner", "-v", "error",
-		"-f", "lavfi", "-i", "ddagrab=framerate=30,hwdownload,format=bgra",
+		"-f", "lavfi", "-i", "ddagrab=output_idx=%d:framerate=30,hwdownload,format=bgra" % output_idx,
 		"-frames:v", "1", "-f", "null", "-",
 	])
 	var rc: int = int(_media.run_hidden_sync(ffmpeg_exe, args, _runtime_dir, 4000))
-	_ddagrab_available = 1 if rc == 0 else 0
-	return _ddagrab_available == 1
+	var ok: bool = rc == 0
+	_ddagrab_cache[output_idx] = ok
+	return ok
 
 
 func _concat_segments(segments: PackedStringArray, output_path: String) -> bool:
