@@ -170,6 +170,7 @@ static func create_icons() -> Dictionary:
 		"record_disabled": svg_icon('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" stroke="#64748B" stroke-width="1.9"/><circle cx="12" cy="12" r="4.5" fill="#64748B"/></svg>'),
 		"mic": svg_icon(_svg_wrap(14, '<path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 11v1a7 7 0 0 1-14 0v-1"/><path d="M12 19v3"/>', "1.8")),
 		"mic_off": svg_icon('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#F87171" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 11v1a7 7 0 0 1-14 0v-1"/><path d="M12 19v3"/><path d="M4 4l16 16"/></svg>'),
+		"github": svg_icon(_svg_filled(13, '<path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.36 9.36 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.26C22 6.58 17.52 2 12 2z"/>')),
 		"emblem_ice": svg_icon(
 			'<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 64 64" fill="none">'
 			+ '<rect x="2" y="2" width="60" height="60" rx="14" fill="#0B0F17" stroke="#253349" stroke-width="2.5"/>'
@@ -313,7 +314,7 @@ static func build_theme(icons: Dictionary) -> Theme:
 	theme.set_stylebox("panel", "QueueCard", flat(BG_SURFACE, 12, BORDER, 1, 12.0, 12.0, 12.0, 12.0))
 
 	theme.set_type_variation(&"IdleDropFrame", &"PanelContainer")
-	theme.set_stylebox("panel", "IdleDropFrame", flat(Color(0, 0, 0, 0), 9, Color(0.58, 0.64, 0.72, 0.14), 1))
+	theme.set_stylebox("panel", "IdleDropFrame", flat(Color(0, 0, 0, 0), 0))
 
 	theme.set_type_variation(&"EmblemCard", &"PanelContainer")
 	theme.set_stylebox("panel", "EmblemCard", flat(BG_SURFACE, 18, BORDER_STRONG, 1, 12.0, 12.0, 12.0, 12.0, 10, 0.50))
@@ -374,6 +375,20 @@ static func build_theme(icons: Dictionary) -> Theme:
 	theme.set_stylebox("hover", "SubtleButton", flat(BG_HOVER, 7, BORDER_STRONG, 1, 10.0, 4.0, 10.0, 4.0))
 	theme.set_color("font_color", "SubtleButton", TEXT_SECONDARY)
 	theme.set_color("font_hover_color", "SubtleButton", TEXT_PRIMARY)
+
+	theme.set_type_variation(&"RepoLinkButton", &"Button")
+	theme.set_font_size("font_size", "RepoLinkButton", 12)
+	theme.set_constant("h_separation", "RepoLinkButton", 6)
+	theme.set_stylebox("normal", "RepoLinkButton", flat(Color(0, 0, 0, 0), 6, Color(0, 0, 0, 0), 0, 10.0, 4.0, 10.0, 4.0))
+	theme.set_stylebox("hover", "RepoLinkButton", flat(Color(0.2196, 0.7412, 0.9725, 0.10), 6, Color(0.2196, 0.7412, 0.9725, 0.25), 1, 10.0, 4.0, 10.0, 4.0))
+	theme.set_stylebox("pressed", "RepoLinkButton", flat(ACCENT_SOFT_HOVER, 6, ACCENT_BORDER, 1, 10.0, 4.0, 10.0, 4.0))
+	theme.set_stylebox("focus", "RepoLinkButton", flat(Color(0, 0, 0, 0), 6))
+	theme.set_color("font_color", "RepoLinkButton", TEXT_MUTED)
+	theme.set_color("font_hover_color", "RepoLinkButton", ACCENT_HOVER)
+	theme.set_color("font_pressed_color", "RepoLinkButton", ACCENT)
+	theme.set_color("icon_normal_color", "RepoLinkButton", TEXT_MUTED)
+	theme.set_color("icon_hover_color", "RepoLinkButton", ACCENT_HOVER)
+	theme.set_color("icon_pressed_color", "RepoLinkButton", ACCENT)
 
 	theme.set_type_variation(&"TogglePillButton", &"Button")
 	theme.set_stylebox("normal", "TogglePillButton", flat(BG_ELEVATED, 8, BORDER, 1, 11.0, 5.0, 11.0, 5.0))

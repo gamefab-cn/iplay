@@ -449,24 +449,20 @@ private:
             hr = frame_pool->CreateCaptureSession(item, &session);
         }
         if (SUCCEEDED(hr) && session) {
-#if defined(__x_ABI_CWindows_CGraphics_CCapture_CIGraphicsCaptureSession2_INTERFACE_DEFINED__)
             ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2 *session2 = nullptr;
             if (SUCCEEDED(session->QueryInterface(
                         __uuidof(ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2),
                         reinterpret_cast<void **>(&session2))) && session2) {
-                session2->put_IsCursorCaptureEnabled(capture_cursor ? TRUE : FALSE);
+                session2->put_IsCursorCaptureEnabled(static_cast<boolean>(capture_cursor ? 1 : 0));
                 session2->Release();
             }
-#endif
-#if defined(__x_ABI_CWindows_CGraphics_CCapture_CIGraphicsCaptureSession3_INTERFACE_DEFINED__)
             ABI::Windows::Graphics::Capture::IGraphicsCaptureSession3 *session3 = nullptr;
             if (SUCCEEDED(session->QueryInterface(
                         __uuidof(ABI::Windows::Graphics::Capture::IGraphicsCaptureSession3),
                         reinterpret_cast<void **>(&session3))) && session3) {
-                session3->put_IsBorderRequired(FALSE);
+                session3->put_IsBorderRequired(static_cast<boolean>(0));
                 session3->Release();
             }
-#endif
             hr = session->StartCapture();
         }
 

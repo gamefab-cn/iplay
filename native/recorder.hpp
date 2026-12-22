@@ -654,7 +654,7 @@ inline BOOL CALLBACK enum_monitors_proc(HMONITOR hmon, HDC, LPRECT, LPARAM lpara
     Dictionary item;
     item["index"] = idx;
     item["hmonitor"] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(hmon));
-    item["name"] = String("显示器 ") + String::num_int64(idx + 1) + (primary ? String("（主屏）") : String());
+    item["name"] = String::utf8("显示器 ") + String::num_int64(idx + 1) + (primary ? String::utf8("（主屏）") : String());
     item["device"] = wide_to_godot(std::wstring(mi.szDevice));
     item["x"] = x;
     item["y"] = y;
@@ -701,8 +701,8 @@ inline Array enumerate_dxgi_monitors() {
                                 Dictionary item;
                                 item["index"] = static_cast<int>(out_idx);
                                 item["hmonitor"] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(desc.Monitor));
-                                item["name"] = String("显示器 ") + String::num_int64(disp_num) +
-                                        (primary ? String("（主屏）") : String());
+                                item["name"] = String::utf8("显示器 ") + String::num_int64(disp_num) +
+                                        (primary ? String::utf8("（主屏）") : String());
                                 item["device"] = wide_to_godot(std::wstring(desc.DeviceName));
                                 item["x"] = x;
                                 item["y"] = y;
@@ -998,6 +998,7 @@ protected:
         ClassDB::bind_method(D_METHOD("set_region_border_paused", "paused"),
                 &IplayRecorder::set_region_border_paused);
         ClassDB::bind_method(D_METHOD("hide_region_border"), &IplayRecorder::hide_region_border);
+        ClassDB::bind_method(D_METHOD("reveal_file_in_explorer", "path"), &IplayRecorder::reveal_file_in_explorer);
         ClassDB::bind_method(D_METHOD("shutdown"), &IplayRecorder::shutdown);
     }
 
@@ -1076,6 +1077,50 @@ public:
 
     void hide_region_border() {
         region_border.hide();
+    }
+
+    bool reveal_file_in_explorer(const String &path) {
+        std::wstring wide = iplay_rec::utf8_to_wide(path);
+        if (wide.empty()) {
+            return false;
+        }
+        for (wchar_t &ch : wide) {
+            if (ch == L'/') {
+                ch = L'\\';
+            }
+        }
+        wchar_t full_buf[4096]{};
+        const DWORD full_len = GetFullPathNameW(wide.c_str(), 4096, full_buf, nullptr);
+        std::wstring target = (full_len > 0 && full_len < 4096) ? std::wstring(full_buf, full_len) : wide;
+        if (GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            return false;
+        }
+        std::thread([target = std::move(target)]() {
+            HMODULE shell32 = LoadLibraryW(L"shell32.dll");
+            if (!shell32) {
+                return;
+            }
+            using ILCreateFromPathWFn = void *(WINAPI *)(LPCWSTR);
+            using SHOpenFolderAndSelectItemsFn = HRESULT(WINAPI *)(const void *, UINT, const void **, DWORD);
+            using ILFreeFn = void(WINAPI *)(void *);
+            auto il_create = reinterpret_cast<ILCreateFromPathWFn>(GetProcAddress(shell32, "ILCreateFromPathW"));
+            auto sh_open = reinterpret_cast<SHOpenFolderAndSelectItemsFn>(GetProcAddress(shell32, "SHOpenFolderAndSelectItems"));
+            auto il_free = reinterpret_cast<ILFreeFn>(GetProcAddress(shell32, "ILFree"));
+            if (il_create && sh_open && il_free) {
+                const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                const bool co_init = SUCCEEDED(co_hr);
+                void *pidl = il_create(target.c_str());
+                if (pidl) {
+                    sh_open(pidl, 0, nullptr, 0);
+                    il_free(pidl);
+                }
+                if (co_init) {
+                    CoUninitialize();
+                }
+            }
+            FreeLibrary(shell32);
+        }).detach();
+        return true;
     }
 
     Array list_monitors() {

@@ -118,6 +118,21 @@ mouse_filter = 2
 theme_override_constants/separation = 12
 alignment = 1
 
+[node name="RepoLinkWrap" type="MarginContainer" parent="Margin/Layout/Content/Viewport/IdleOverlay/IdleFrame/IdleCenter/IdleBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_top = 4
+
+[node name="RepoLink" type="Button" parent="Margin/Layout/Content/Viewport/IdleOverlay/IdleFrame/IdleCenter/IdleBox/RepoLinkWrap"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 4
+focus_mode = 0
+mouse_default_cursor_shape = 2
+theme_type_variation = &"RepoLinkButton"
+tooltip_text = "访问源码仓库 https://github.com/gamefab-cn/iplay"
+text = "GitHub · gamefab-cn/iplay"
+
 [node name="ViewportOverlays" type="MarginContainer" parent="Margin/Layout/Content/Viewport"]
 layout_mode = 2
 mouse_filter = 2
@@ -328,8 +343,16 @@ theme_type_variation = &"SubtleIconButton"
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
-tooltip_text = "截图与屏幕录制（鼠标滑入展开菜单 · S 截图 / Ctrl+Shift+R 录屏）"
-text = "截图 ▾"
+tooltip_text = "保存当前画面截图（S）"
+disabled = true
+text = "截图"
+
+[node name="RecordScreen" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+tooltip_text = "Windows 屏幕录制（Ctrl+Shift+R）"
+text = "录屏"
 
 [node name="Fullscreen" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
 unique_name_in_owner = true

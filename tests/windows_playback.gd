@@ -845,39 +845,33 @@ func _check_live_subtitles(app: Control, media: Object) -> bool:
 
 func _check_screen_recorder(app: Control, media: Object) -> bool:
 	var recorder: ScreenRecorder = app.get("_recorder")
-	var capture_menu: PanelContainer = app.get("_capture_menu")
-	var capture_rec_btn: Button = app.get("_capture_rec_btn")
-	var capture_hint: Label = app.get("_capture_privacy_hint")
 	var screenshot_btn: Button = app.get_node("%Screenshot")
-	if recorder == null or capture_menu == null or capture_rec_btn == null or capture_hint == null:
-		return _fail_check("Screen recorder or hover capture menu components were not initialized.")
+	var record_btn: Button = app.get_node("%RecordScreen")
+	if recorder == null or screenshot_btn == null or record_btn == null:
+		return _fail_check("Screen recorder or standalone Screenshot/Record buttons were not initialized.")
 	if not recorder.is_available():
 		return _fail_check("ScreenRecorder reported unavailable (missing IplayRecorder or ffmpeg.exe).")
 
-	# 1. Hovering %Screenshot must immediately reveal the merged capture menu.
-	capture_menu.hide()
-	screenshot_btn.mouse_entered.emit()
-	if not capture_menu.visible:
-		return _fail_check("Hovering %Screenshot did not open the capture dropdown menu.")
-	if capture_rec_btn.disabled or capture_hint.visible:
-		return _fail_check("Screen recording should be enabled in normal mode.")
-	app.call("_hide_capture_menu")
+	# 1. RecordScreen button sits right next to Screenshot and is enabled in normal mode.
+	if record_btn.get_index() != screenshot_btn.get_index() + 1:
+		return _fail_check("RecordScreen button is not placed immediately next to Screenshot.")
+	if record_btn.disabled:
+		return _fail_check("Screen recording button should be enabled in normal mode.")
 
-	# 2. Privacy mode must strictly disable screen recording across hover menu, context menu, and direct action.
+	# 2. Privacy mode must strictly disable screen recording across standalone button, context menu, and direct action.
 	app.set("_private", true)
-	app.call("_update_capture_menu_items")
+	app.call("_update_record_button")
 	app.call("_rebuild_context_menu")
 	var ctx_menu: PopupMenu = app.get("_context_menu")
 	var rec_ctx_idx: int = ctx_menu.get_item_index(int(app.CTX_RECORD_SCREEN))
 	var rec_ctx_disabled: bool = rec_ctx_idx == -1 or ctx_menu.is_item_disabled(rec_ctx_idx)
-	var rec_btn_disabled: bool = capture_rec_btn.disabled
-	var rec_hint_shown: bool = capture_hint.visible
+	var rec_btn_disabled: bool = record_btn.disabled
 	var open_blocked: bool = not bool(app.call("_open_recorder_dialog"))
 	app.set("_private", false)
-	app.call("_update_capture_menu_items")
-	if not rec_btn_disabled or not rec_hint_shown or not rec_ctx_disabled or not open_blocked:
-		return _fail_check("Privacy mode failed to disable screen recording: btn=%s hint=%s ctx=%s blocked=%s" % [
-			str(rec_btn_disabled), str(rec_hint_shown), str(rec_ctx_disabled), str(open_blocked)
+	app.call("_update_record_button")
+	if not rec_btn_disabled or not rec_ctx_disabled or not open_blocked:
+		return _fail_check("Privacy mode failed to disable screen recording: btn=%s ctx=%s blocked=%s" % [
+			str(rec_btn_disabled), str(rec_ctx_disabled), str(open_blocked)
 		])
 
 	# 3. Normal mode opens RecorderDialog cleanly and enumerates monitors & windows without crashing.
@@ -895,8 +889,9 @@ func _check_screen_recorder(app: Control, media: Object) -> bool:
 			or not native_rec.has_method("show_recording_pill") \
 			or not native_rec.has_method("poll_pill_action") \
 			or not native_rec.has_method("show_region_border") \
-			or not native_rec.has_method("hide_region_border"):
-		return _fail_check("IplayRecorder missing native pipe capture or overlay bindings.")
+			or not native_rec.has_method("hide_region_border") \
+			or not native_rec.has_method("reveal_file_in_explorer"):
+		return _fail_check("IplayRecorder missing native pipe capture, reveal, or overlay bindings.")
 	var windows: Array = recorder.list_windows()
 	if not (windows is Array):
 		return _fail_check("IplayRecorder.list_windows() did not return an Array.")

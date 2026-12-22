@@ -4,6 +4,8 @@ root = Path(Dir("#").abspath).parent
 deps = root / ".build"
 env = SConscript(str(deps / "godot-cpp" / "SConstruct"))
 env.Append(CPPPATH=[str(deps / "mpv" / "include")], LIBS=["user32", "gdi32", "ole32", "dwmapi", "uuid"])
+if not env.get("use_mingw", False):
+    env.Append(CCFLAGS=["/utf-8"])
 target = root / "project" / "bin" / "iplay_media.dll"
 sources = env.SharedObject(str(deps / "native" / "player"), "player.cpp")
 Default(env.SharedLibrary(str(target), sources))

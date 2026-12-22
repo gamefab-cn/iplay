@@ -38,7 +38,6 @@ const TEMP_BOOST_SPEED := 2.0
 const TEMP_BOOST_HOLD_DELAY := 0.28
 const FULLSCREEN_IDLE_HIDE_DELAY := 2.5
 const FULLSCREEN_UI_FADE_DURATION := 0.18
-const CAPTURE_MENU_HIDE_DELAY := 0.18
 const CTX_PLAY_PAUSE := 1
 const CTX_PREV := 2
 const CTX_NEXT := 3
@@ -65,6 +64,7 @@ const CTX_SUB_DELAY_RESET := 483
 const CTX_SUB_AI_BASE := 500
 const CTX_SUB_STYLE := 598
 const CTX_SUB_MODELS := 599
+const REPO_URL := "https://github.com/gamefab-cn/iplay"
 
 @onready var _margin: MarginContainer = %Margin
 @onready var _layout: VBoxContainer = %Layout
@@ -76,6 +76,7 @@ const CTX_SUB_MODELS := 599
 @onready var _status: Label = %Status
 @onready var _status_sub: Label = %StatusSub
 @onready var _shortcut_hints: HBoxContainer = %ShortcutHints
+@onready var _repo_link: Button = %RepoLink
 @onready var _privacy_corner: Label = %PrivacyCorner
 @onready var _open_button: Button = %Open
 @onready var _play_button: Button = %Play
@@ -97,6 +98,7 @@ const CTX_SUB_MODELS := 599
 @onready var _frame_back: Button = %FrameBack
 @onready var _frame_forward: Button = %FrameForward
 @onready var _screenshot: Button = %Screenshot
+@onready var _record_button: Button = %RecordScreen
 @onready var _fullscreen: Button = %Fullscreen
 @onready var _decode_mode: Button = %DecodeMode
 @onready var _enhance: Button = %Enhance
@@ -160,11 +162,6 @@ var _recorder_config: Dictionary = {}
 var _pending_record_config: Dictionary = {}
 var _pre_record_window_mode := Window.MODE_WINDOWED
 var _last_recorded_path := ""
-var _capture_menu: PanelContainer
-var _capture_shot_btn: Button
-var _capture_rec_btn: Button
-var _capture_privacy_hint: Label
-var _capture_menu_hide_elapsed := 0.0
 var _record_done_bar: PanelContainer
 var _record_done_label: Label
 var _record_done_version := 0
@@ -211,6 +208,10 @@ func _ready() -> void:
 	var window := get_window()
 	_apply_display_scale(DisplayScale.detect_scale(window), true)
 	_fullscreen.pressed.connect(_toggle_fullscreen)
+	_repo_link.pressed.connect(func() -> void:
+		if DisplayServer.get_name() != "headless":
+			OS.shell_open(REPO_URL)
+	)
 	_viewport.gui_input.connect(_video_input)
 	window.size_changed.connect(_on_window_size_changed)
 	window.dpi_changed.connect(_sync_display_scale)
@@ -282,7 +283,8 @@ func _ready() -> void:
 	_play_button.pressed.connect(_toggle_play)
 	_frame_back.pressed.connect(func() -> void: _step_frame(false))
 	_frame_forward.pressed.connect(func() -> void: _step_frame(true))
-	_screenshot.pressed.connect(_on_capture_button_pressed)
+	_screenshot.pressed.connect(_take_screenshot)
+	_record_button.pressed.connect(_trigger_record_action)
 	_files.files_selected.connect(_receive_files)
 	_private_files.files_selected.connect(func(paths: PackedStringArray) -> void: _open_private_file(paths[0]))
 	%Private.toggled.connect(_set_private)
@@ -398,6 +400,7 @@ func _apply_icons() -> void:
 	_frame_back.icon = _icons["frame_back"]
 	_frame_forward.icon = _icons["frame_forward"]
 	_screenshot.icon = _icons["camera"]
+	_record_button.icon = _icons["record"]
 	_fullscreen.icon = _icons["fullscreen"]
 	_decode_mode.icon = _icons["hwdec"]
 	_enhance.icon = _icons["enhance"]
@@ -410,6 +413,7 @@ func _apply_icons() -> void:
 	_remove.icon = _icons["trash"]
 	_shuffle.icon = _icons["shuffle"]
 	_emblem_icon.texture = _icons["emblem_ice"]
+	_repo_link.icon = _icons["github"]
 
 
 func _set_stage_status(title: String, show_stage: bool, subtitle: String = "", show_shortcuts: bool = false) -> void:
@@ -418,6 +422,7 @@ func _set_stage_status(title: String, show_stage: bool, subtitle: String = "", s
 	_status_sub.text = subtitle
 	_status_sub.visible = show_stage and not subtitle.is_empty()
 	_shortcut_hints.visible = show_stage and show_shortcuts
+	_repo_link.visible = show_stage and (show_shortcuts or (_private and _path.is_empty()))
 	_idle_overlay.visible = show_stage
 
 
@@ -570,7 +575,7 @@ func _set_private(enabled: bool, persist: bool = true) -> void:
 	_privacy_corner.visible = enabled
 	_emblem_icon.texture = _icons["emblem_privacy"] if enabled else _icons["emblem_ice"]
 	%Private.icon = _icons["shield_lock"] if enabled else _icons["shield"]
-	_update_capture_menu_items()
+	_update_record_button()
 	_update_fullscreen_controls()
 	_stop_media()
 	_refresh_queue()
@@ -1727,11 +1732,7 @@ func _open_media_info() -> void:
 
 
 func _reveal_current_file() -> bool:
-	if _private or _path.is_empty() or not FileAccess.file_exists(_path):
-		return false
-	var win_path: String = _path.replace("/", "\\")
-	var pid: int = OS.create_process("explorer.exe", PackedStringArray(["/select," + win_path]))
-	return pid > 0
+	return _reveal_file_path(_path)
 
 
 func _play_selected(id: int, automatic: bool = false) -> void:
@@ -1910,21 +1911,6 @@ func _process(delta: float) -> void:
 			_right_hold_elapsed += delta
 			if _right_hold_elapsed >= TEMP_BOOST_HOLD_DELAY:
 				_start_temp_speed_boost()
-	if _capture_menu != null and _capture_menu.visible:
-		var mpos: Vector2 = get_global_mouse_position()
-		var btn_rect: Rect2 = _screenshot.get_global_rect()
-		var menu_rect: Rect2 = _capture_menu.get_global_rect()
-		var bridge_top: float = minf(btn_rect.position.y, menu_rect.position.y)
-		var bridge_bottom: float = maxf(btn_rect.end.y, menu_rect.end.y)
-		var bridge_left: float = minf(btn_rect.position.x, menu_rect.position.x) - 6.0
-		var bridge_right: float = maxf(btn_rect.end.x, menu_rect.end.x) + 6.0
-		var bridge_rect := Rect2(bridge_left, bridge_top - 4.0, bridge_right - bridge_left, bridge_bottom - bridge_top + 8.0)
-		if bridge_rect.has_point(mpos):
-			_capture_menu_hide_elapsed = 0.0
-		else:
-			_capture_menu_hide_elapsed += delta
-			if _capture_menu_hide_elapsed >= CAPTURE_MENU_HIDE_DELAY:
-				_hide_capture_menu()
 	if _region_selecting and _recorder != null:
 		var sel_res: Dictionary = _recorder.poll_region_result()
 		var sel_status: int = int(sel_res.get("status", 0))
@@ -2094,8 +2080,8 @@ func _update_video_tools() -> void:
 	var video: bool = _state.get("video", false)
 	_frame_forward.disabled = not video
 	_frame_back.disabled = not video or not _state.get("seekable", false)
-	_screenshot.disabled = false
-	_update_capture_menu_items()
+	_screenshot.disabled = _texture == null
+	_update_record_button()
 
 
 func _step_frame(forward: bool) -> void:
@@ -2157,11 +2143,10 @@ func _toggle_fullscreen() -> void:
 func _update_fullscreen_controls() -> void:
 	var fullscreen := _is_fullscreen()
 	var compact: bool = _is_compact_layout()
-	var rec_busy: bool = _recorder != null and _recorder.is_busy()
 	if _icons.has("fullscreen"):
 		_fullscreen.icon = _icons["fullscreen_exit"] if fullscreen else _icons["fullscreen"]
-	if _icons.has("camera") and _icons.has("record"):
-		_screenshot.icon = _icons["record"] if rec_busy else _icons["camera"]
+	if _icons.has("camera"):
+		_screenshot.icon = _icons["camera"]
 	_margin.add_theme_constant_override("margin_left", 0 if fullscreen else 14)
 	_margin.add_theme_constant_override("margin_top", 0 if fullscreen else 12)
 	_margin.add_theme_constant_override("margin_right", 0 if fullscreen else 14)
@@ -2173,13 +2158,14 @@ func _update_fullscreen_controls() -> void:
 	_fullscreen.custom_minimum_size = Vector2(32 if compact else 0, 32)
 	%QueueToggle.custom_minimum_size = Vector2(32 if compact else 0, 32)
 	_open_button.custom_minimum_size = Vector2(34 if compact else 0, 34)
-	_screenshot.text = "" if compact else ("停止录屏" if rec_busy else "截图 ▾")
+	_screenshot.text = "" if compact else "截图"
 	_fullscreen.text = "" if compact else ("退出全屏" if fullscreen else "全屏")
 	%Private.text = "" if compact else ("隐私模式已开启" if _private else "隐私模式")
 	%QueueToggle.text = "" if compact else "列表"
 	_open_button.text = "" if compact else "打开文件"
 	%QueueToggle.disabled = fullscreen or _media == null
 	_queue_panel.visible = %QueueToggle.button_pressed and not fullscreen
+	_update_record_button()
 	_update_decode_button()
 	_update_enhance_button()
 	_update_subtitle_button()
@@ -2243,8 +2229,6 @@ func _should_keep_fullscreen_ui_visible() -> bool:
 	if _speed_menu != null and _speed_menu.visible:
 		return true
 	if _context_menu != null and _context_menu.visible:
-		return true
-	if _capture_menu != null and _capture_menu.visible:
 		return true
 	if _fullscreen_ui_visible and _control_deck.visible:
 		var mouse_pos: Vector2 = get_global_mouse_position()
@@ -2538,7 +2522,7 @@ func _format_time(time: float) -> String:
 	return "%02d:%02d" % [minutes, seconds % 60]
 
 
-# ==================== Screen Recording & Hover Capture Menu ====================
+# ==================== Screen Recording ====================
 
 func _setup_recorder(headless: bool) -> void:
 	_recorder = ScreenRecorder.new()
@@ -2555,62 +2539,8 @@ func _setup_recorder(headless: bool) -> void:
 	_recorder_dialog.start_requested.connect(_on_recorder_dialog_start)
 	add_child(_recorder_dialog)
 
-	_build_capture_hover_menu()
 	_build_record_done_bar()
-	_screenshot.mouse_entered.connect(_show_capture_menu)
-	_update_capture_menu_items()
-
-
-func _build_capture_hover_menu() -> void:
-	_capture_menu = PanelContainer.new()
-	_capture_menu.visible = false
-	_capture_menu.top_level = true
-	_capture_menu.z_index = 100
-	_capture_menu.add_theme_stylebox_override("panel", UiTheme.flat(
-		UiTheme.BG_SURFACE, 10, UiTheme.BORDER_STRONG, 1, 6.0, 6.0, 6.0, 6.0, 14, 0.55
-	))
-	_capture_menu.mouse_entered.connect(func() -> void: _capture_menu_hide_elapsed = 0.0)
-
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 4)
-	_capture_menu.add_child(vbox)
-
-	_capture_shot_btn = Button.new()
-	_capture_shot_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	_capture_shot_btn.custom_minimum_size = Vector2(218, 32)
-	_capture_shot_btn.text = "截取当前画面    S"
-	if _icons.has("camera"):
-		_capture_shot_btn.icon = _icons["camera"]
-	_capture_shot_btn.pressed.connect(func() -> void:
-		_hide_capture_menu()
-		_take_screenshot()
-	)
-	vbox.add_child(_capture_shot_btn)
-
-	var sep := HSeparator.new()
-	vbox.add_child(sep)
-
-	_capture_rec_btn = Button.new()
-	_capture_rec_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	_capture_rec_btn.custom_minimum_size = Vector2(218, 32)
-	_capture_rec_btn.text = "屏幕录制…    Ctrl+Shift+R"
-	if _icons.has("record"):
-		_capture_rec_btn.icon = _icons["record"]
-	_capture_rec_btn.pressed.connect(func() -> void:
-		_hide_capture_menu()
-		_trigger_record_action()
-	)
-	vbox.add_child(_capture_rec_btn)
-
-	_capture_privacy_hint = Label.new()
-	_capture_privacy_hint.visible = false
-	_capture_privacy_hint.text = "隐私模式下已禁用录屏"
-	_capture_privacy_hint.add_theme_color_override("font_color", UiTheme.PRIVACY)
-	_capture_privacy_hint.add_theme_font_size_override("font_size", 12)
-	_capture_privacy_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	vbox.add_child(_capture_privacy_hint)
-
-	add_child(_capture_menu)
+	_update_record_button()
 
 
 func _build_record_done_bar() -> void:
@@ -2653,56 +2583,23 @@ func _build_record_done_bar() -> void:
 		overlays.add_child(_record_done_bar)
 
 
-func _update_capture_menu_items() -> void:
-	if _capture_shot_btn == null or _capture_rec_btn == null:
+func _update_record_button() -> void:
+	if _record_button == null:
 		return
+	var compact: bool = _is_compact_layout()
 	var rec_busy: bool = _recorder != null and _recorder.is_busy()
 	var rec_avail: bool = _recorder != null and _recorder.is_available()
-	_capture_shot_btn.disabled = _texture == null
-	_capture_rec_btn.disabled = _private or not rec_avail
-	if rec_busy:
-		_capture_rec_btn.text = "停止录屏    Ctrl+Shift+R"
-	else:
-		_capture_rec_btn.text = "屏幕录制…    Ctrl+Shift+R"
+	_record_button.disabled = _private or not rec_avail
+	_record_button.custom_minimum_size = Vector2(32 if compact else 0, 32)
+	_record_button.text = "" if compact else ("停止录屏" if rec_busy else "录屏")
 	if _icons.has("record") and _icons.has("record_disabled"):
-		_capture_rec_btn.icon = _icons["record_disabled"] if _capture_rec_btn.disabled else _icons["record"]
-	if _capture_privacy_hint != null:
-		_capture_privacy_hint.visible = _private
-
-
-func _show_capture_menu() -> void:
-	if _capture_menu == null or _has_modal_dialog_open():
-		return
-	_update_capture_menu_items()
-	_capture_menu_hide_elapsed = 0.0
-	_capture_menu.reset_size()
-	var menu_size: Vector2 = _capture_menu.get_combined_minimum_size()
-	var btn_rect: Rect2 = _screenshot.get_global_rect()
-	var vp_size: Vector2 = get_viewport_rect().size
-	var x: float = clampf(btn_rect.position.x, 6.0, maxf(6.0, vp_size.x - menu_size.x - 6.0))
-	var y: float = maxf(6.0, btn_rect.position.y - menu_size.y - 6.0)
-	_capture_menu.position = Vector2(x, y)
-	_capture_menu.show()
-
-
-func _hide_capture_menu() -> void:
-	if _capture_menu != null and _capture_menu.visible:
-		_capture_menu.hide()
-	_capture_menu_hide_elapsed = 0.0
-
-
-func _on_capture_button_pressed() -> void:
-	if _recorder != null and _recorder.is_busy():
-		_hide_capture_menu()
-		_stop_screen_recording()
-		return
-	if _texture != null:
-		_hide_capture_menu()
-		_take_screenshot()
-	elif _capture_menu != null and _capture_menu.visible:
-		_hide_capture_menu()
+		_record_button.icon = _icons["record_disabled"] if _record_button.disabled else _icons["record"]
+	if _private:
+		_record_button.tooltip_text = "隐私模式下已禁用录屏"
+	elif rec_busy:
+		_record_button.tooltip_text = "停止录屏（Ctrl+Shift+R）"
 	else:
-		_show_capture_menu()
+		_record_button.tooltip_text = "Windows 屏幕录制（Ctrl+Shift+R）"
 
 
 func _trigger_record_action() -> bool:
@@ -2723,7 +2620,6 @@ func _open_recorder_dialog() -> bool:
 		return false
 	if _recorder.is_busy():
 		return false
-	_hide_capture_menu()
 	var available: Vector2i = DisplayScale.available_dialog_size(DisplayScale.logical_viewport_size(get_window()))
 	_recorder_dialog.open_dialog(_recorder, _recorder_config, available)
 	return true
@@ -2814,7 +2710,7 @@ func _on_recorder_state_changed(state_name: String) -> void:
 		_recorder.switch_native_pill_to_recording(bool(_recorder_config.get("mic_audio", false)))
 	elif state_name == ScreenRecorder.STATE_IDLE:
 		_restore_after_recording()
-	_update_capture_menu_items()
+	_update_record_button()
 	_update_fullscreen_controls()
 
 
@@ -2855,7 +2751,9 @@ func _show_record_done_bar(text: String) -> void:
 func _reveal_file_path(path: String) -> bool:
 	if _private or path.is_empty() or not FileAccess.file_exists(path):
 		return false
+	if DisplayServer.get_name() == "headless":
+		return true
+	if _recorder != null and _recorder.reveal_file_in_explorer(path):
+		return true
 	var win_path: String = path.replace("/", "\\")
-	if DisplayServer.get_name() != "headless":
-		OS.create_process("explorer.exe", PackedStringArray(["/select," + win_path]))
-	return true
+	return OS.create_process("explorer.exe", PackedStringArray(["/select,", win_path])) > 0

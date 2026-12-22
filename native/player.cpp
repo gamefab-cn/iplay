@@ -1241,7 +1241,7 @@ class IplayMedia : public RefCounted {
             set_prop("sharpen", "0");
             set_gl_shaders({});
         } else {
-            return "不支持的画质增强模式。";
+            return String::utf8("不支持的画质增强模式。");
         }
         return {};
     }
@@ -1260,19 +1260,19 @@ class IplayMedia : public RefCounted {
             }
         }
         if (!library) {
-            return "无法加载 libmpv。请完整解压 Windows x64 播放器压缩包。";
+            return String::utf8("无法加载 libmpv。请完整解压 Windows x64 播放器压缩包。");
         }
-#define RESOLVE(name) if (!resolve(name##_fn, #name)) { close(); return "libmpv 缺少 " #name; }
+#define RESOLVE(name) if (!resolve(name##_fn, #name)) { close(); return String::utf8("libmpv 缺少 " #name); }
         IPLAY_MPV_API(RESOLVE)
 #undef RESOLVE
         if (mpv_client_api_version_fn() >> 16 != 2) {
             close();
-            return "需要 libmpv Client API 2.x。";
+            return String::utf8("需要 libmpv Client API 2.x。");
         }
         player = mpv_create_fn();
         if (!player) {
             close();
-            return "无法创建播放实例。";
+            return String::utf8("无法创建播放实例。");
         }
         const char *options[][2] = {
             {"config", "no"}, {"terminal", "no"}, {"idle", "yes"}, {"vo", "libmpv"},
@@ -1559,7 +1559,7 @@ public:
 
     String open_file(const String &path, bool paused = false) {
         if (!player) {
-            return "播放内核未就绪。";
+            return String::utf8("播放内核未就绪。");
         }
         const CharString filename = path.utf8();
         const char *pause[] = {"set", "pause", paused ? "yes" : "no", nullptr};
@@ -1587,7 +1587,7 @@ public:
         mpv_free_node_contents_fn(&result);
         if (!requested_entry) {
             stop();
-            return "libmpv 未返回媒体编号。";
+            return String::utf8("libmpv 未返回媒体编号。");
         }
         loading = true;
         loaded = false;
@@ -1636,10 +1636,10 @@ public:
 
     String set_speed(double rate) {
         if (!player) {
-            return "播放内核未就绪。";
+            return String::utf8("播放内核未就绪。");
         }
         if (!std::isfinite(rate) || rate <= 0.0) {
-            return "无效的播放速度。";
+            return String::utf8("无效的播放速度。");
         }
         const double clamped = std::clamp(rate, 0.25, 4.0);
         const CharString speed_str = String::num(clamped, 2).utf8();
@@ -1653,10 +1653,10 @@ public:
 
     String set_volume(double percent) {
         if (!player) {
-            return "播放内核未就绪。";
+            return String::utf8("播放内核未就绪。");
         }
         if (!std::isfinite(percent)) {
-            return "无效的音量值。";
+            return String::utf8("无效的音量值。");
         }
         const double clamped = std::clamp(percent, 0.0, 200.0);
         const CharString vol_str = String::num(clamped, 1).utf8();
@@ -1670,7 +1670,7 @@ public:
 
     String set_mute(bool muted) {
         if (!player) {
-            return "播放内核未就绪。";
+            return String::utf8("播放内核未就绪。");
         }
         const int code = mpv_set_property_string_fn(player, "mute", muted ? "yes" : "no");
         if (code < 0) {
@@ -1682,7 +1682,7 @@ public:
 
     String set_aspect_mode(const String &mode) {
         if (!player) {
-            return "播放内核未就绪。";
+            return String::utf8("播放内核未就绪。");
         }
         const char *aspect_val = "-1";
         const char *panscan_val = "0";
@@ -1699,7 +1699,7 @@ public:
             aspect_val = "-1";
             panscan_val = "1.0";
         } else {
-            return "不支持的画面比例模式。";
+            return String::utf8("不支持的画面比例模式。");
         }
         int code = set_prop_async("video-aspect-override", aspect_val);
         if (code < 0) {
@@ -1716,11 +1716,11 @@ public:
 
     String set_video_rotate(int degrees) {
         if (!player) {
-            return "播放内核未就绪。";
+            return String::utf8("播放内核未就绪。");
         }
         const int normalized = ((degrees % 360) + 360) % 360;
         if (normalized != 0 && normalized != 90 && normalized != 180 && normalized != 270) {
-            return "旋转角度仅支持 0、90、180、270。";
+            return String::utf8("旋转角度仅支持 0、90、180、270。");
         }
         if (is_gpu_renderer()) {
             const CharString rot_str = String::num_int64(normalized).utf8();
@@ -1747,7 +1747,7 @@ public:
         } else if (mode == "soft") {
             vf_spec = "lavfi=[deband=1thr=0.024:2thr=0.024:3thr=0.024:range=16:blur=1,hue=s=0.92:b=-0.15]";
         } else {
-            return "不支持的画质增强模式。";
+            return String::utf8("不支持的画质增强模式。");
         }
         const int code = mpv_set_property_string_fn(player, "vf", vf_spec);
         if (code < 0) {
@@ -1758,7 +1758,7 @@ public:
 
     String set_video_flip_h(bool enabled) {
         if (!player) {
-            return "播放内核未就绪。";
+            return String::utf8("播放内核未就绪。");
         }
         video_flip_h = enabled;
         return {};
@@ -1826,7 +1826,7 @@ public:
 
     String set_audio_track(int64_t id) {
         if (!player) {
-            return "播放内核未就绪。";
+            return String::utf8("播放内核未就绪。");
         }
         const CharString val = (id <= 0 ? String("no") : String::num_int64(id)).utf8();
         const int code = set_prop_async("aid", val.get_data());
@@ -1835,7 +1835,7 @@ public:
 
     String set_subtitle_track(int64_t id) {
         if (!player) {
-            return "播放内核未就绪。";
+            return String::utf8("播放内核未就绪。");
         }
         const CharString val = (id <= 0 ? String("no") : String::num_int64(id)).utf8();
         const int code = set_prop_async("sid", val.get_data());
@@ -1848,10 +1848,10 @@ public:
 
     String add_subtitle_file(const String &path) {
         if (!player || !loaded) {
-            return "当前没有正在播放的媒体。";
+            return String::utf8("当前没有正在播放的媒体。");
         }
         if (path.is_empty() || !FileAccess::file_exists(path)) {
-            return "找不到字幕文件。";
+            return String::utf8("找不到字幕文件。");
         }
         const CharString utf8 = path.utf8();
         const char *args[] = {"sub-add", utf8.get_data(), "select", nullptr};
@@ -1865,10 +1865,10 @@ public:
 
     String set_subtitle_delay(double seconds) {
         if (!player) {
-            return "播放内核未就绪。";
+            return String::utf8("播放内核未就绪。");
         }
         if (!std::isfinite(seconds)) {
-            return "无效的字幕延迟值。";
+            return String::utf8("无效的字幕延迟值。");
         }
         const double clamped = std::clamp(seconds, -30.0, 30.0);
         const CharString delay_str = String::num(clamped, 2).utf8();
@@ -1905,16 +1905,16 @@ public:
         info["video_drops"] = integer("frame-drop-count");
         info["duration"] = number("duration");
         info["file_size"] = integer("file-size");
-        info["renderer"] = use_d3d12 ? String("Direct3D 12") : (use_opengl ? String("OpenGL") : String("软件渲染"));
+        info["renderer"] = use_d3d12 ? String("Direct3D 12") : (use_opengl ? String("OpenGL") : String::utf8("软件渲染"));
         return info;
     }
 
     String step_frame(bool forward) {
         if (!player || !loaded || number("width") <= 0.0) {
-            return "当前没有可逐帧播放的视频。";
+            return String::utf8("当前没有可逐帧播放的视频。");
         }
         if (!forward && !flag("seekable")) {
-            return "当前视频无法定位到上一帧。";
+            return String::utf8("当前视频无法定位到上一帧。");
         }
         const char *next[] = {"frame-step", "1", "mute", nullptr};
         const char *previous[] = {"frame-back-step", nullptr};
@@ -1924,7 +1924,7 @@ public:
 
     String set_hardware_decoding(bool enabled) {
         if (!player) {
-            return "播放内核未就绪。";
+            return String::utf8("播放内核未就绪。");
         }
         const bool previous = hwdec_enabled;
         hwdec_enabled = enabled;
@@ -1939,7 +1939,7 @@ public:
 
     String set_enhance_mode(const String &mode) {
         if (!player) {
-            return "播放内核未就绪。";
+            return String::utf8("播放内核未就绪。");
         }
         if (is_gpu_renderer()) {
             const String err = apply_gl_enhance_mode(mode);
@@ -1989,7 +1989,7 @@ public:
                     error = describe(ended.error);
                 } else if (ended.reason == MPV_END_FILE_REASON_REDIRECT) {
                     stop();
-                    error = "不支持播放列表文件，请选择媒体文件。";
+                    error = String::utf8("不支持播放列表文件，请选择媒体文件。");
                 }
             }
         }

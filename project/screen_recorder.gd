@@ -314,6 +314,12 @@ func hide_native_region_border() -> void:
 		_native.hide_region_border()
 
 
+func reveal_file_in_explorer(path: String) -> bool:
+	if _native == null or path.is_empty():
+		return false
+	return bool(_native.reveal_file_in_explorer(path))
+
+
 func resolve_video_encoder(codec_pref: String, quality: String = "high") -> String:
 	var codec_key: String = codec_pref if ENCODER_PREFS.has(codec_pref) else "h264"
 	var cache_key: String = "%s:%s" % [codec_key, quality]
