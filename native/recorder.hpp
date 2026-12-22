@@ -32,16 +32,14 @@
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
 #endif
-#ifndef AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
-#define AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM 0x80000000
-#endif
-#ifndef AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
-#define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000
-#endif
 
 namespace iplay_rec {
 
 using namespace godot;
+
+static constexpr GUID kSubtypeIeeeFloat = {
+    0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
+};
 
 inline std::wstring utf8_to_wide(const String &text) {
     const CharString utf8 = text.utf8();
@@ -112,7 +110,14 @@ inline std::wstring build_cmdline(const std::wstring &exe, const PackedStringArr
     return cmd;
 }
 
-// Single-stream WASAPI capture worker producing 48kHz stereo S16LE PCM into a ring buffer.
+inline int16_t float_to_s16(float v) {
+    const float clamped = std::clamp(v, -1.0f, 1.0f);
+    const int32_t scaled = static_cast<int32_t>(std::lround(clamped * 32767.0f));
+    return static_cast<int16_t>(std::clamp<int32_t>(scaled, -32768, 32767));
+}
+
+// Single-stream WASAPI capture worker using the endpoint's native GetMixFormat()
+// (required for reliable Windows loopback capture) and converting to 48kHz stereo S16LE.
 class WasapiCaptureStream {
 public:
     static constexpr uint32_t kSampleRate = 48000;
@@ -142,6 +147,11 @@ public:
         if (worker.joinable()) {
             worker.join();
         }
+        std::lock_guard<std::mutex> lock(buf_mutex);
+        ring.clear();
+    }
+
+    void clear_buffer() {
         std::lock_guard<std::mutex> lock(buf_mutex);
         ring.clear();
     }
@@ -181,6 +191,99 @@ private:
         ring.insert(ring.end(), src, src + sample_count);
     }
 
+    static bool is_ieee_float_format(const WAVEFORMATEX *wfx) {
+        if (!wfx) {
+            return false;
+        }
+        if (wfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) {
+            return true;
+        }
+        if (wfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE && wfx->cbSize >= 22) {
+            const auto *ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE *>(wfx);
+            return std::memcmp(&ext->SubFormat, &kSubtypeIeeeFloat, sizeof(GUID)) == 0;
+        }
+        return false;
+    }
+
+    static float read_sample_float(const BYTE *frame_ptr, int ch_idx, bool is_float, int bits) {
+        if (is_float && bits == 32) {
+            float val = 0.0f;
+            std::memcpy(&val, frame_ptr + static_cast<size_t>(ch_idx) * 4, sizeof(float));
+            return val;
+        }
+        if (bits == 16) {
+            int16_t val = 0;
+            std::memcpy(&val, frame_ptr + static_cast<size_t>(ch_idx) * 2, sizeof(int16_t));
+            return static_cast<float>(val) / 32768.0f;
+        }
+        if (bits == 24) {
+            const BYTE *p = frame_ptr + static_cast<size_t>(ch_idx) * 3;
+            int32_t val = static_cast<int32_t>(p[0]) | (static_cast<int32_t>(p[1]) << 8) |
+                    (static_cast<int32_t>(static_cast<int8_t>(p[2])) << 16);
+            return static_cast<float>(val) / 8388608.0f;
+        }
+        if (bits == 32) {
+            int32_t val = 0;
+            std::memcpy(&val, frame_ptr + static_cast<size_t>(ch_idx) * 4, sizeof(int32_t));
+            return static_cast<float>(val) / 2147483648.0f;
+        }
+        return 0.0f;
+    }
+
+    void convert_and_push(const BYTE *data, UINT32 num_frames, bool silent,
+            uint32_t src_rate, int src_ch, int bits, bool is_float, int block_align,
+            std::vector<float> &stereo_in, std::vector<int16_t> &out_pcm) {
+        if (num_frames == 0 || src_rate == 0 || src_ch <= 0 || block_align <= 0) {
+            return;
+        }
+        if (silent || data == nullptr) {
+            const size_t out_frames = (src_rate == kSampleRate)
+                    ? static_cast<size_t>(num_frames)
+                    : std::max<size_t>(1, static_cast<size_t>(
+                              (static_cast<uint64_t>(num_frames) * kSampleRate + src_rate / 2) / src_rate));
+            out_pcm.assign(out_frames * kChannels, 0);
+            push_samples(out_pcm.data(), out_pcm.size());
+            return;
+        }
+
+        stereo_in.resize(static_cast<size_t>(num_frames) * 2);
+        for (UINT32 i = 0; i < num_frames; ++i) {
+            const BYTE *fp = data + static_cast<size_t>(i) * static_cast<size_t>(block_align);
+            float l = read_sample_float(fp, 0, is_float, bits);
+            float r = (src_ch >= 2) ? read_sample_float(fp, 1, is_float, bits) : l;
+            if (src_ch >= 3) {
+                const float center = read_sample_float(fp, 2, is_float, bits) * 0.5f;
+                l = std::clamp(l + center, -1.0f, 1.0f);
+                r = std::clamp(r + center, -1.0f, 1.0f);
+            }
+            stereo_in[static_cast<size_t>(i) * 2 + 0] = l;
+            stereo_in[static_cast<size_t>(i) * 2 + 1] = r;
+        }
+
+        if (src_rate == kSampleRate) {
+            out_pcm.resize(static_cast<size_t>(num_frames) * 2);
+            for (size_t i = 0; i < stereo_in.size(); ++i) {
+                out_pcm[i] = float_to_s16(stereo_in[i]);
+            }
+        } else {
+            const size_t out_frames = std::max<size_t>(1, static_cast<size_t>(
+                    (static_cast<uint64_t>(num_frames) * kSampleRate + src_rate / 2) / src_rate));
+            out_pcm.resize(out_frames * 2);
+            const double ratio = static_cast<double>(src_rate) / static_cast<double>(kSampleRate);
+            for (size_t i = 0; i < out_frames; ++i) {
+                const double pos = static_cast<double>(i) * ratio;
+                const size_t idx0 = std::min<size_t>(static_cast<size_t>(pos), num_frames - 1);
+                const size_t idx1 = std::min<size_t>(idx0 + 1, num_frames - 1);
+                const float frac = static_cast<float>(pos - static_cast<double>(idx0));
+                const float l = stereo_in[idx0 * 2 + 0] * (1.0f - frac) + stereo_in[idx1 * 2 + 0] * frac;
+                const float r = stereo_in[idx0 * 2 + 1] * (1.0f - frac) + stereo_in[idx1 * 2 + 1] * frac;
+                out_pcm[i * 2 + 0] = float_to_s16(l);
+                out_pcm[i * 2 + 1] = float_to_s16(r);
+            }
+        }
+        push_samples(out_pcm.data(), out_pcm.size());
+    }
+
     void thread_main() {
         const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         const bool co_init = SUCCEEDED(co_hr);
@@ -189,6 +292,7 @@ private:
         IMMDevice *device = nullptr;
         IAudioClient *client = nullptr;
         IAudioCaptureClient *capture = nullptr;
+        WAVEFORMATEX *mix_fmt = nullptr;
 
         HRESULT hr = CoCreateInstance(
                 __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
@@ -201,22 +305,13 @@ private:
             hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
                     reinterpret_cast<void **>(&client));
         }
-
-        WAVEFORMATEX wfx{};
-        wfx.wFormatTag = WAVE_FORMAT_PCM;
-        wfx.nChannels = kChannels;
-        wfx.nSamplesPerSec = kSampleRate;
-        wfx.wBitsPerSample = 16;
-        wfx.nBlockAlign = static_cast<WORD>(kChannels * 2);
-        wfx.nAvgBytesPerSec = kSampleRate * wfx.nBlockAlign;
-
         if (SUCCEEDED(hr) && client) {
-            DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-            if (is_loopback) {
-                flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
-            }
+            hr = client->GetMixFormat(&mix_fmt);
+        }
+        if (SUCCEEDED(hr) && client && mix_fmt) {
+            const DWORD flags = is_loopback ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0;
             const REFERENCE_TIME buffer_duration = 500000; // 50ms
-            hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, buffer_duration, 0, &wfx, nullptr);
+            hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, buffer_duration, 0, mix_fmt, nullptr);
         }
         if (SUCCEEDED(hr) && client) {
             hr = client->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void **>(&capture));
@@ -225,12 +320,19 @@ private:
             hr = client->Start();
         }
 
-        const bool ok = SUCCEEDED(hr) && capture != nullptr;
+        const bool ok = SUCCEEDED(hr) && capture != nullptr && mix_fmt != nullptr;
         ready_ok.store(ok);
         init_done.store(true);
 
         if (ok) {
-            std::vector<int16_t> silence;
+            const uint32_t src_rate = mix_fmt->nSamplesPerSec;
+            const int src_ch = static_cast<int>(mix_fmt->nChannels);
+            const int bits = static_cast<int>(mix_fmt->wBitsPerSample);
+            const int block_align = static_cast<int>(mix_fmt->nBlockAlign);
+            const bool is_float = is_ieee_float_format(mix_fmt);
+
+            std::vector<float> stereo_in;
+            std::vector<int16_t> out_pcm;
             while (running.load()) {
                 UINT32 packet_frames = 0;
                 if (FAILED(capture->GetNextPacketSize(&packet_frames))) {
@@ -247,15 +349,9 @@ private:
                     if (FAILED(capture->GetBuffer(&data, &num_frames, &flags, nullptr, nullptr))) {
                         break;
                     }
-                    const size_t sample_count = static_cast<size_t>(num_frames) * kChannels;
-                    if (sample_count > 0) {
-                        if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data == nullptr) {
-                            silence.assign(sample_count, 0);
-                            push_samples(silence.data(), sample_count);
-                        } else {
-                            push_samples(reinterpret_cast<const int16_t *>(data), sample_count);
-                        }
-                    }
+                    const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+                    convert_and_push(data, num_frames, silent, src_rate, src_ch, bits, is_float, block_align,
+                            stereo_in, out_pcm);
                     capture->ReleaseBuffer(num_frames);
                     if (FAILED(capture->GetNextPacketSize(&packet_frames))) {
                         packet_frames = 0;
@@ -265,18 +361,13 @@ private:
             client->Stop();
         }
 
-        if (capture) {
-            capture->Release();
+        if (mix_fmt) {
+            CoTaskMemFree(mix_fmt);
         }
-        if (client) {
-            client->Release();
-        }
-        if (device) {
-            device->Release();
-        }
-        if (enumerator) {
-            enumerator->Release();
-        }
+        if (capture) capture->Release();
+        if (client) client->Release();
+        if (device) device->Release();
+        if (enumerator) enumerator->Release();
         if (co_init) {
             CoUninitialize();
         }
@@ -299,7 +390,7 @@ public:
                 PIPE_ACCESS_OUTBOUND,
                 PIPE_TYPE_BYTE | PIPE_WAIT,
                 1,
-                65536,
+                131072,
                 0,
                 0,
                 nullptr);
@@ -317,6 +408,9 @@ public:
         }
 
         running.store(true);
+        paused.store(false);
+        pipe_connected.store(false);
+        worker_exited.store(false);
         mic_muted.store(false);
         audio_level.store(0.0f);
         out_pipe_name = pipe_name;
@@ -324,14 +418,26 @@ public:
         return true;
     }
 
+    void set_paused(bool value) {
+        paused.store(value);
+    }
+
     void stop() {
         running.store(false);
+        paused.store(false);
         if (pipe_handle && pipe_handle != INVALID_HANDLE_VALUE) {
-            // Wake ConnectNamedPipe if ffmpeg never connected.
-            HANDLE dummy = CreateFileW(pipe_name.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-            if (dummy != INVALID_HANDLE_VALUE) {
-                CloseHandle(dummy);
+            if (!pipe_connected.load()) {
+                HANDLE dummy = CreateFileW(pipe_name.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+                if (dummy != INVALID_HANDLE_VALUE) {
+                    CloseHandle(dummy);
+                }
             }
+        }
+        const auto wait_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+        while (!worker_exited.load() && std::chrono::steady_clock::now() < wait_deadline) {
+            Sleep(5);
+        }
+        if (!worker_exited.load() && pipe_handle && pipe_handle != INVALID_HANDLE_VALUE) {
             CancelIoEx(pipe_handle, nullptr);
         }
         if (mixer_thread.joinable()) {
@@ -342,10 +448,12 @@ public:
         sys_active = false;
         mic_active = false;
         if (pipe_handle && pipe_handle != INVALID_HANDLE_VALUE) {
-            DisconnectNamedPipe(pipe_handle);
+            // Close without DisconnectNamedPipe so FFmpeg drains buffered PCM then receives clean EOF.
             CloseHandle(pipe_handle);
         }
         pipe_handle = nullptr;
+        pipe_connected.store(false);
+        worker_exited.store(true);
         audio_level.store(0.0f);
     }
 
@@ -357,6 +465,8 @@ public:
         return audio_level.load();
     }
 
+    ~AudioPipeMixer() { stop(); }
+
 private:
     std::wstring pipe_name;
     HANDLE pipe_handle = nullptr;
@@ -365,6 +475,9 @@ private:
     bool sys_active = false;
     bool mic_active = false;
     std::atomic<bool> running{false};
+    std::atomic<bool> paused{false};
+    std::atomic<bool> pipe_connected{false};
+    std::atomic<bool> worker_exited{true};
     std::atomic<bool> mic_muted{false};
     std::atomic<float> audio_level{0.0f};
     std::thread mixer_thread;
@@ -374,8 +487,10 @@ private:
                 ? TRUE
                 : (GetLastError() == ERROR_PIPE_CONNECTED ? TRUE : FALSE);
         if (!connected || !running.load()) {
+            worker_exited.store(true);
             return;
         }
+        pipe_connected.store(true);
 
         constexpr size_t kChunkFrames = 480; // 10ms @ 48kHz
         constexpr size_t kChunkSamples = kChunkFrames * WasapiCaptureStream::kChannels;
@@ -385,6 +500,14 @@ private:
 
         auto next_tick = std::chrono::steady_clock::now();
         while (running.load()) {
+            if (paused.load()) {
+                sys_stream.clear_buffer();
+                mic_stream.clear_buffer();
+                audio_level.store(0.0f);
+                Sleep(15);
+                next_tick = std::chrono::steady_clock::now();
+                continue;
+            }
             next_tick += std::chrono::milliseconds(10);
             if (sys_active) {
                 sys_stream.pop_samples(sys_buf.data(), kChunkSamples);
@@ -428,6 +551,7 @@ private:
                 next_tick = now;
             }
         }
+        worker_exited.store(true);
     }
 };
 
@@ -529,6 +653,7 @@ inline BOOL CALLBACK enum_monitors_proc(HMONITOR hmon, HDC, LPRECT, LPARAM lpara
     const int idx = ctx->next_index++;
     Dictionary item;
     item["index"] = idx;
+    item["hmonitor"] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(hmon));
     item["name"] = String("显示器 ") + String::num_int64(idx + 1) + (primary ? String("（主屏）") : String());
     item["device"] = wide_to_godot(std::wstring(mi.szDevice));
     item["x"] = x;
@@ -550,7 +675,6 @@ inline Array enumerate_dxgi_monitors() {
         IDXGIFactory1 *factory = nullptr;
         if (create_factory && SUCCEEDED(create_factory(__uuidof(IDXGIFactory1),
                     reinterpret_cast<void **>(&factory))) && factory) {
-            // Enumerate outputs on adapter 0 first so `index` matches FFmpeg ddagrab output_idx=N.
             IDXGIAdapter1 *adapter = nullptr;
             for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
                 if (!adapter) {
@@ -576,6 +700,7 @@ inline Array enumerate_dxgi_monitors() {
                                 const int disp_num = static_cast<int>(results.size()) + 1;
                                 Dictionary item;
                                 item["index"] = static_cast<int>(out_idx);
+                                item["hmonitor"] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(desc.Monitor));
                                 item["name"] = String("显示器 ") + String::num_int64(disp_num) +
                                         (primary ? String("（主屏）") : String());
                                 item["device"] = wide_to_godot(std::wstring(desc.DeviceName));
@@ -614,14 +739,21 @@ class IplayRecorder : public RefCounted {
     GDCLASS(IplayRecorder, RefCounted)
 
     HANDLE proc_handle = nullptr;
-    HANDLE stdin_write = nullptr;
     HANDLE job_handle = nullptr;
+    HANDLE stderr_read = nullptr;
+    std::thread stderr_thread;
+    std::mutex stderr_mutex;
+    std::string last_stderr;
+
     iplay_rec::AudioPipeMixer audio_mixer;
-    iplay_wgc::WgcWindowPipeCapture wgc_capture;
+    iplay_wgc::VideoPipeCapture video_capture;
     iplay_overlay::NativeRegionSelector region_selector;
     iplay_overlay::NativeRecordingPill recording_pill;
+    iplay_overlay::NativeRegionBorder region_border;
+
     bool hotkey_was_down = false;
     bool active_session = false;
+    std::string capture_backend;
     std::string last_error;
 
     void ensure_job() {
@@ -637,19 +769,36 @@ class IplayRecorder : public RefCounted {
         SetInformationJobObject(job_handle, JobObjectExtendedLimitInformation, &info, sizeof(info));
     }
 
-    void cleanup_handles() {
-        if (stdin_write) {
-            CloseHandle(stdin_write);
-            stdin_write = nullptr;
+    void join_stderr_reader() {
+        if (stderr_thread.joinable()) {
+            stderr_thread.join();
         }
+        if (stderr_read) {
+            CloseHandle(stderr_read);
+            stderr_read = nullptr;
+        }
+    }
+
+    std::string read_captured_stderr() {
+        std::lock_guard<std::mutex> lock(stderr_mutex);
+        std::string s = last_stderr;
+        while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) {
+            s.pop_back();
+        }
+        return s;
+    }
+
+    void cleanup_handles() {
         if (proc_handle) {
             CloseHandle(proc_handle);
             proc_handle = nullptr;
         }
+        join_stderr_reader();
         active_session = false;
     }
 
-    bool spawn_ffmpeg_process(const String &ffmpeg_path, const PackedStringArray &video_args,
+    bool spawn_ffmpeg_with_pipes(const String &ffmpeg_path, const std::wstring &video_pipe,
+            int cap_w, int cap_h, int fps,
             const PackedStringArray &output_args, const String &working_dir,
             bool capture_sys_audio, bool capture_mic) {
         const std::wstring exe_w = iplay_rec::utf8_to_wide(ffmpeg_path);
@@ -659,14 +808,35 @@ class IplayRecorder : public RefCounted {
         }
 
         PackedStringArray full_args;
-        for (int64_t i = 0; i < video_args.size(); ++i) {
-            full_args.append(video_args[i]);
-        }
+        full_args.append("-hide_banner");
+        full_args.append("-v");
+        full_args.append("error");
+        full_args.append("-y");
+        full_args.append("-probesize");
+        full_args.append("32");
+        full_args.append("-analyzeduration");
+        full_args.append("0");
+        full_args.append("-thread_queue_size");
+        full_args.append("64");
+        full_args.append("-f");
+        full_args.append("rawvideo");
+        full_args.append("-pixel_format");
+        full_args.append("bgra");
+        full_args.append("-video_size");
+        full_args.append(String::num_int64(cap_w) + "x" + String::num_int64(cap_h));
+        full_args.append("-framerate");
+        full_args.append(String::num_int64(std::clamp(fps, 10, 120)));
+        full_args.append("-i");
+        full_args.append(iplay_rec::wide_to_godot(video_pipe));
 
         std::wstring audio_pipe;
         const bool use_audio = (capture_sys_audio || capture_mic) &&
                 audio_mixer.start(capture_sys_audio, capture_mic, audio_pipe);
         if (use_audio) {
+            full_args.append("-probesize");
+            full_args.append("32");
+            full_args.append("-analyzeduration");
+            full_args.append("0");
             full_args.append("-thread_queue_size");
             full_args.append("512");
             full_args.append("-f");
@@ -682,33 +852,32 @@ class IplayRecorder : public RefCounted {
         for (int64_t i = 0; i < output_args.size(); ++i) {
             full_args.append(output_args[i]);
         }
-        if (use_audio) {
-            // Insert audio encoding flags before the final output path (last element).
-            if (full_args.size() >= 1) {
-                const String out_path = full_args[full_args.size() - 1];
-                full_args.resize(full_args.size() - 1);
-                full_args.append("-c:a");
-                full_args.append("aac");
-                full_args.append("-b:a");
-                full_args.append("192k");
-                full_args.append("-shortest");
-                full_args.append(out_path);
-            }
+        if (use_audio && full_args.size() >= 1) {
+            const String out_path = full_args[full_args.size() - 1];
+            full_args.resize(full_args.size() - 1);
+            full_args.append("-c:a");
+            full_args.append("aac");
+            full_args.append("-b:a");
+            full_args.append("192k");
+            full_args.append("-shortest");
+            full_args.append(out_path);
         }
 
         SECURITY_ATTRIBUTES sa{};
         sa.nLength = sizeof(sa);
         sa.bInheritHandle = TRUE;
 
-        HANDLE stdin_read = nullptr;
-        HANDLE stdin_w = nullptr;
-        if (!CreatePipe(&stdin_read, &stdin_w, &sa, 0)) {
+        HANDLE err_r = nullptr;
+        HANDLE err_w = nullptr;
+        if (!CreatePipe(&err_r, &err_w, &sa, 0)) {
             audio_mixer.stop();
-            last_error = "Failed to create stdin pipe for FFmpeg.";
+            last_error = "Failed to create stderr pipe for FFmpeg.";
             return false;
         }
-        SetHandleInformation(stdin_w, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
 
+        HANDLE nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         HANDLE nul_out = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                 &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 
@@ -716,9 +885,14 @@ class IplayRecorder : public RefCounted {
         si.cb = sizeof(si);
         si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
         si.wShowWindow = SW_HIDE;
-        si.hStdInput = stdin_read;
+        si.hStdInput = nul_in;
         si.hStdOutput = nul_out;
-        si.hStdError = nul_out;
+        si.hStdError = err_w;
+
+        {
+            std::lock_guard<std::mutex> lock(stderr_mutex);
+            last_stderr.clear();
+        }
 
         std::wstring cmd_w = iplay_rec::build_cmdline(exe_w, full_args);
         const std::wstring cwd_w = iplay_rec::utf8_to_wide(working_dir);
@@ -735,13 +909,12 @@ class IplayRecorder : public RefCounted {
                 &si,
                 &pi);
 
-        CloseHandle(stdin_read);
-        if (nul_out != INVALID_HANDLE_VALUE) {
-            CloseHandle(nul_out);
-        }
+        CloseHandle(err_w);
+        if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+        if (nul_out != INVALID_HANDLE_VALUE) CloseHandle(nul_out);
 
         if (!ok) {
-            CloseHandle(stdin_w);
+            CloseHandle(err_r);
             audio_mixer.stop();
             last_error = "Failed to spawn FFmpeg recording process.";
             return false;
@@ -752,9 +925,36 @@ class IplayRecorder : public RefCounted {
         if (job_handle) {
             AssignProcessToJobObject(job_handle, pi.hProcess);
         }
+
+        stderr_read = err_r;
+        stderr_thread = std::thread([this, err_r]() {
+            char buf[512];
+            DWORD read_bytes = 0;
+            while (ReadFile(err_r, buf, sizeof(buf), &read_bytes, nullptr) && read_bytes > 0) {
+                std::lock_guard<std::mutex> lock(stderr_mutex);
+                if (last_stderr.size() < 4096) {
+                    last_stderr.append(buf, read_bytes);
+                }
+            }
+        });
+
         proc_handle = pi.hProcess;
-        stdin_write = stdin_w;
         active_session = true;
+
+        // Brief liveness check so immediate FFmpeg argument/encoder errors surface right away.
+        const DWORD early = WaitForSingleObject(proc_handle, 120);
+        if (early == WAIT_OBJECT_0) {
+            DWORD exit_code = 1;
+            GetExitCodeProcess(proc_handle, &exit_code);
+            video_capture.stop();
+            audio_mixer.stop();
+            cleanup_handles();
+            const std::string err_text = read_captured_stderr();
+            last_error = err_text.empty()
+                    ? ("FFmpeg exited immediately (code " + std::to_string(exit_code) + ").")
+                    : err_text;
+            return false;
+        }
         return true;
     }
 
@@ -765,13 +965,18 @@ protected:
         ClassDB::bind_method(D_METHOD("set_window_exclude_from_capture", "hwnd", "exclude"),
                 &IplayRecorder::set_window_exclude_from_capture);
         ClassDB::bind_method(D_METHOD("poll_stop_hotkey"), &IplayRecorder::poll_stop_hotkey);
-        ClassDB::bind_method(D_METHOD("start_segment", "ffmpeg_path", "video_args", "output_args",
-                "working_dir", "capture_sys_audio", "capture_mic"), &IplayRecorder::start_segment);
-        ClassDB::bind_method(D_METHOD("start_wgc_segment", "ffmpeg_path", "hwnd", "fps", "draw_mouse",
+        ClassDB::bind_method(D_METHOD("start_desktop_recording", "ffmpeg_path", "hmonitor",
+                "global_x", "global_y", "local_x", "local_y", "width", "height",
+                "fps", "draw_mouse", "output_args", "working_dir", "capture_sys_audio", "capture_mic"),
+                &IplayRecorder::start_desktop_recording);
+        ClassDB::bind_method(D_METHOD("start_window_recording", "ffmpeg_path", "hwnd", "fps", "draw_mouse",
                 "output_args", "working_dir", "capture_sys_audio", "capture_mic"),
-                &IplayRecorder::start_wgc_segment);
-        ClassDB::bind_method(D_METHOD("stop_segment", "timeout_ms"), &IplayRecorder::stop_segment, DEFVAL(8000));
+                &IplayRecorder::start_window_recording);
+        ClassDB::bind_method(D_METHOD("set_recording_paused", "paused"), &IplayRecorder::set_recording_paused);
+        ClassDB::bind_method(D_METHOD("stop_recording_process", "timeout_ms"),
+                &IplayRecorder::stop_recording_process, DEFVAL(10000));
         ClassDB::bind_method(D_METHOD("is_recording"), &IplayRecorder::is_recording);
+        ClassDB::bind_method(D_METHOD("get_capture_backend"), &IplayRecorder::get_capture_backend);
         ClassDB::bind_method(D_METHOD("set_mic_muted", "muted"), &IplayRecorder::set_mic_muted);
         ClassDB::bind_method(D_METHOD("get_audio_level"), &IplayRecorder::get_audio_level);
         ClassDB::bind_method(D_METHOD("get_last_error"), &IplayRecorder::get_last_error);
@@ -788,6 +993,11 @@ protected:
         ClassDB::bind_method(D_METHOD("update_recording_pill", "elapsed_sec", "paused", "audio_level", "mic_muted"),
                 &IplayRecorder::update_recording_pill);
         ClassDB::bind_method(D_METHOD("poll_pill_action"), &IplayRecorder::poll_pill_action);
+        ClassDB::bind_method(D_METHOD("show_region_border", "global_x", "global_y", "width", "height"),
+                &IplayRecorder::show_region_border);
+        ClassDB::bind_method(D_METHOD("set_region_border_paused", "paused"),
+                &IplayRecorder::set_region_border_paused);
+        ClassDB::bind_method(D_METHOD("hide_region_border"), &IplayRecorder::hide_region_border);
         ClassDB::bind_method(D_METHOD("shutdown"), &IplayRecorder::shutdown);
     }
 
@@ -803,7 +1013,8 @@ public:
     void shutdown() {
         region_selector.close();
         recording_pill.hide();
-        stop_segment(3000);
+        region_border.hide();
+        stop_recording_process(3000);
     }
 
     bool open_region_selector(int mon_x, int mon_y, int mon_w, int mon_h) {
@@ -855,6 +1066,18 @@ public:
         return recording_pill.poll_action();
     }
 
+    void show_region_border(int global_x, int global_y, int width, int height) {
+        region_border.show(global_x, global_y, width, height);
+    }
+
+    void set_region_border_paused(bool is_paused) {
+        region_border.set_paused(is_paused);
+    }
+
+    void hide_region_border() {
+        region_border.hide();
+    }
+
     Array list_monitors() {
         return iplay_rec::enumerate_dxgi_monitors();
     }
@@ -889,79 +1112,76 @@ public:
         return triggered;
     }
 
-    bool start_segment(const String &ffmpeg_path, const PackedStringArray &video_args,
-            const PackedStringArray &output_args, const String &working_dir,
+    bool start_desktop_recording(const String &ffmpeg_path, int64_t hmonitor_val,
+            int global_x, int global_y, int local_x, int local_y, int width, int height,
+            int fps, bool draw_mouse, const PackedStringArray &output_args, const String &working_dir,
             bool capture_sys_audio, bool capture_mic) {
-        stop_segment(3000);
+        stop_recording_process(3000);
         last_error.clear();
-        return spawn_ffmpeg_process(ffmpeg_path, video_args, output_args, working_dir,
-                capture_sys_audio, capture_mic);
+        capture_backend.clear();
+
+        HMONITOR hmon = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(hmonitor_val));
+        std::wstring video_pipe;
+        int cap_w = 0;
+        int cap_h = 0;
+        if (!video_capture.start_monitor(hmon, global_x, global_y, local_x, local_y, width, height,
+                    fps, draw_mouse, video_pipe, cap_w, cap_h, capture_backend)) {
+            last_error = "Desktop capture initialization failed.";
+            return false;
+        }
+        if (!spawn_ffmpeg_with_pipes(ffmpeg_path, video_pipe, cap_w, cap_h, fps,
+                    output_args, working_dir, capture_sys_audio, capture_mic)) {
+            video_capture.stop();
+            return false;
+        }
+        return true;
     }
 
-    bool start_wgc_segment(const String &ffmpeg_path, int64_t hwnd_val, int fps, bool draw_mouse,
+    bool start_window_recording(const String &ffmpeg_path, int64_t hwnd_val, int fps, bool draw_mouse,
             const PackedStringArray &output_args, const String &working_dir,
             bool capture_sys_audio, bool capture_mic) {
-        stop_segment(3000);
+        stop_recording_process(3000);
         last_error.clear();
+        capture_backend.clear();
 
         if (hwnd_val == 0) {
-            last_error = "Invalid window handle for WGC capture.";
+            last_error = "Invalid window handle for window capture.";
             return false;
         }
         HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
         std::wstring video_pipe;
         int cap_w = 0;
         int cap_h = 0;
-        if (!wgc_capture.start(hwnd, fps, draw_mouse, video_pipe, cap_w, cap_h)) {
-            last_error = "Windows Graphics Capture initialization failed.";
+        if (!video_capture.start_window(hwnd, fps, draw_mouse, video_pipe, cap_w, cap_h, capture_backend)) {
+            last_error = "Window capture initialization failed.";
             return false;
         }
-
-        PackedStringArray video_args;
-        video_args.append("-hide_banner");
-        video_args.append("-v");
-        video_args.append("error");
-        video_args.append("-y");
-        video_args.append("-thread_queue_size");
-        video_args.append("64");
-        video_args.append("-f");
-        video_args.append("rawvideo");
-        video_args.append("-pixel_format");
-        video_args.append("bgra");
-        video_args.append("-video_size");
-        video_args.append(String::num_int64(cap_w) + "x" + String::num_int64(cap_h));
-        video_args.append("-framerate");
-        video_args.append(String::num_int64(std::clamp(fps, 10, 120)));
-        video_args.append("-i");
-        video_args.append(iplay_rec::wide_to_godot(video_pipe));
-
-        if (!spawn_ffmpeg_process(ffmpeg_path, video_args, output_args, working_dir,
-                    capture_sys_audio, capture_mic)) {
-            wgc_capture.stop();
+        if (!spawn_ffmpeg_with_pipes(ffmpeg_path, video_pipe, cap_w, cap_h, fps,
+                    output_args, working_dir, capture_sys_audio, capture_mic)) {
+            video_capture.stop();
             return false;
         }
         return true;
     }
 
-    int stop_segment(int timeout_ms = 8000) {
+    void set_recording_paused(bool paused) {
+        video_capture.set_paused(paused);
+        audio_mixer.set_paused(paused);
+        region_border.set_paused(paused);
+    }
+
+    int stop_recording_process(int timeout_ms = 10000) {
         if (!proc_handle) {
-            wgc_capture.stop();
+            video_capture.stop();
             audio_mixer.stop();
             cleanup_handles();
             return 0;
         }
-        if (stdin_write) {
-            const char quit_cmd[] = "q\n";
-            DWORD written = 0;
-            WriteFile(stdin_write, quit_cmd, 2, &written, nullptr);
-            CloseHandle(stdin_write);
-            stdin_write = nullptr;
-        }
-        // Stop video and audio pipes so FFmpeg observes clean EOF alongside 'q'.
-        wgc_capture.stop();
+        // Closing both pipes sends immediate clean EOF to FFmpeg so it flushes and writes MP4 moov atom.
+        video_capture.stop();
         audio_mixer.stop();
 
-        const DWORD wait_ms = timeout_ms > 0 ? static_cast<DWORD>(timeout_ms) : 8000U;
+        const DWORD wait_ms = timeout_ms > 0 ? static_cast<DWORD>(timeout_ms) : 10000U;
         const DWORD wait_res = WaitForSingleObject(proc_handle, wait_ms);
         if (wait_res == WAIT_TIMEOUT) {
             TerminateProcess(proc_handle, 1);
@@ -970,6 +1190,12 @@ public:
         DWORD exit_code = 0;
         GetExitCodeProcess(proc_handle, &exit_code);
         cleanup_handles();
+        if (exit_code != 0) {
+            const std::string err_text = read_captured_stderr();
+            if (!err_text.empty()) {
+                last_error = err_text;
+            }
+        }
         return static_cast<int>(exit_code);
     }
 
@@ -981,11 +1207,22 @@ public:
         if (res == WAIT_TIMEOUT) {
             return true;
         }
-        // Process exited unexpectedly.
-        wgc_capture.stop();
+        DWORD exit_code = 0;
+        GetExitCodeProcess(proc_handle, &exit_code);
+        video_capture.stop();
         audio_mixer.stop();
         cleanup_handles();
+        if (exit_code != 0) {
+            const std::string err_text = read_captured_stderr();
+            if (!err_text.empty()) {
+                last_error = err_text;
+            }
+        }
         return false;
+    }
+
+    String get_capture_backend() const {
+        return String::utf8(capture_backend.c_str());
     }
 
     void set_mic_muted(bool muted) {

@@ -103,7 +103,7 @@ func _ready() -> void:
 		return
 
 	_trace("start_screen_recorder")
-	if not _check_screen_recorder(app, media):
+	if not await _check_screen_recorder(app, media):
 		return
 
 	_trace("start_queue")
@@ -885,13 +885,18 @@ func _check_screen_recorder(app: Control, media: Object) -> bool:
 	if monitors.is_empty() or not (monitors[0] is Dictionary) or int(monitors[0].get("width", 0)) <= 0:
 		return _fail_check("ScreenRecorder.list_monitors() returned invalid monitor list: " + str(monitors))
 	var native_rec: Object = recorder.get("_native")
-	if native_rec == null or not native_rec.has_method("start_wgc_segment") \
+	if native_rec == null or not native_rec.has_method("start_desktop_recording") \
+			or not native_rec.has_method("start_window_recording") \
+			or not native_rec.has_method("set_recording_paused") \
+			or not native_rec.has_method("stop_recording_process") \
 			or not native_rec.has_method("list_monitors") \
 			or not native_rec.has_method("open_region_selector") \
 			or not native_rec.has_method("poll_region_result") \
 			or not native_rec.has_method("show_recording_pill") \
-			or not native_rec.has_method("poll_pill_action"):
-		return _fail_check("IplayRecorder missing native WGC/monitor/overlay bindings.")
+			or not native_rec.has_method("poll_pill_action") \
+			or not native_rec.has_method("show_region_border") \
+			or not native_rec.has_method("hide_region_border"):
+		return _fail_check("IplayRecorder missing native pipe capture or overlay bindings.")
 	var windows: Array = recorder.list_windows()
 	if not (windows is Array):
 		return _fail_check("IplayRecorder.list_windows() did not return an Array.")
@@ -928,33 +933,58 @@ func _check_screen_recorder(app: Control, media: Object) -> bool:
 			or not bool(reloaded.get("mic_audio", false)) or bool(reloaded.get("draw_mouse", true)):
 		return _fail_check("Screen recorder config persistence mismatch: " + str(reloaded))
 
-	# 5. Verify bundled FFmpeg can resolve a working H.264 encoder and mux standard MP4 + AAC.
-	var resolved_enc: String = recorder.resolve_video_encoder("h264")
-	if resolved_enc.is_empty():
-		return _fail_check("Could not resolve any working H.264/fallback video encoder.")
+	# 5. Real end-to-end recording test: capture desktop region -> pause -> resume -> clean EOF stop -> decode verify.
+	var rec_out_dir: String = OS.get_user_data_dir().path_join("test_rec_out_%d" % OS.get_process_id())
+	var rec_err: String = recorder.start_recording({
+		"mode": ScreenRecorder.MODE_REGION,
+		"monitor_index": 0,
+		"fps": 30,
+		"codec": "h264",
+		"quality": "std",
+		"sys_audio": false,
+		"mic_audio": false,
+		"draw_mouse": true,
+		"countdown": false,
+		"auto_play": false,
+		"output_dir": rec_out_dir,
+	}, Rect2i(0, 0, 320, 180), 0, Rect2i(0, 0, 320, 180))
+	if not rec_err.is_empty():
+		return _fail_check("Real ScreenRecorder.start_recording() failed: " + rec_err)
+	if recorder.get_state() != ScreenRecorder.STATE_RECORDING:
+		return _fail_check("Recorder did not enter STATE_RECORDING: " + recorder.get_state())
+	await get_tree().create_timer(0.45).timeout
+	var pause_err: String = recorder.toggle_pause()
+	if not pause_err.is_empty() or recorder.get_state() != ScreenRecorder.STATE_PAUSED:
+		return _fail_check("Recorder failed to pause cleanly: " + pause_err)
+	await get_tree().create_timer(0.15).timeout
+	var resume_err: String = recorder.toggle_pause()
+	if not resume_err.is_empty() or recorder.get_state() != ScreenRecorder.STATE_RECORDING:
+		return _fail_check("Recorder failed to resume cleanly: " + resume_err)
+	await get_tree().create_timer(0.45).timeout
+	var stop_t0: int = Time.get_ticks_msec()
+	var recorded_path: String = recorder.stop_recording()
+	var stop_elapsed_ms: int = Time.get_ticks_msec() - stop_t0
+	if recorded_path.is_empty() or not FileAccess.file_exists(recorded_path):
+		return _fail_check("Real recording did not produce output MP4 (err=%s)." % str(native_rec.get_last_error()))
+	if stop_elapsed_ms > 5000:
+		DirAccess.remove_absolute(recorded_path)
+		return _fail_check("Recording stop hung instead of clean EOF (%dms)." % stop_elapsed_ms)
+	var rec_fa := FileAccess.open(recorded_path, FileAccess.READ)
+	var rec_size: int = rec_fa.get_length() if rec_fa != null else 0
+	if rec_fa != null:
+		rec_fa.close()
 	var runtime_dir: String = str(app.get("_runtime_dir"))
-	var tmp_mp4: String = OS.get_user_data_dir().path_join("test_rec_mux_%d.mp4" % OS.get_process_id())
-	var mux_rc: int = int(media.run_hidden_sync(
+	var decode_rc: int = int(media.run_hidden_sync(
 		runtime_dir.path_join("ffmpeg.exe"),
-		PackedStringArray([
-			"-hide_banner", "-v", "error", "-y",
-			"-f", "lavfi", "-i", "color=c=blue:s=320x180:d=0.25",
-			"-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=0.25",
-			"-c:v", resolved_enc, "-c:a", "aac", "-shortest", "-movflags", "+faststart",
-			tmp_mp4,
-		]),
+		PackedStringArray(["-hide_banner", "-v", "error", "-i", recorded_path, "-f", "null", "-"]),
 		runtime_dir,
 		10000
 	))
-	var mp4_ok := mux_rc == 0 and FileAccess.file_exists(tmp_mp4)
-	if FileAccess.file_exists(tmp_mp4):
-		var fa := FileAccess.open(tmp_mp4, FileAccess.READ)
-		mp4_ok = mp4_ok and fa != null and fa.get_length() > 512
-		if fa != null:
-			fa.close()
-		DirAccess.remove_absolute(tmp_mp4)
-	if not mp4_ok:
-		return _fail_check("Bundled FFmpeg failed to encode test MP4 with %s + aac (rc=%d)." % [resolved_enc, mux_rc])
+	DirAccess.remove_absolute(recorded_path)
+	DirAccess.remove_absolute(rec_out_dir)
+	if rec_size < 1024 or decode_rc != 0:
+		return _fail_check("Recorded MP4 failed full decode verification (size=%d, rc=%d)." % [rec_size, decode_rc])
+	_trace("screen_recorder_real_ok backend=%s stop_ms=%d size=%d" % [recorder.get_capture_backend(), stop_elapsed_ms, rec_size])
 	return true
 
 

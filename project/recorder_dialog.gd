@@ -376,11 +376,11 @@ func _sync_mode_ui() -> void:
 
 	if mode == ScreenRecorder.MODE_FULLSCREEN:
 		var m_info: Dictionary = _recorder.find_monitor(int(_config.get("monitor_index", 0))) if _recorder != null else {}
-		_target_hint.text = "DXGI 硬件采集 · %d×%d" % [int(m_info.get("width", 1920)), int(m_info.get("height", 1080))]
+		_target_hint.text = "WGC 系统桌面采集 · %d×%d" % [int(m_info.get("width", 1920)), int(m_info.get("height", 1080))]
 		_start_btn.text = "开始录制（全屏）"
 		_start_btn.disabled = false
 	elif mode == ScreenRecorder.MODE_REGION:
-		_target_hint.text = "DXGI 硬件裁剪 · 自动偶数对齐"
+		_target_hint.text = "WGC 桌面区域裁剪 · 实时红框提示"
 		_start_btn.text = "进入区域框选…"
 		_start_btn.disabled = false
 	else:

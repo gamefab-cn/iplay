@@ -2801,6 +2801,7 @@ func _restore_after_recording() -> void:
 	_native_pill_active = false
 	if _recorder != null:
 		_recorder.hide_native_pill()
+		_recorder.hide_native_region_border()
 	if DisplayServer.get_name() != "headless":
 		var win := get_window()
 		if win.mode == Window.MODE_MINIMIZED:
@@ -2828,7 +2829,8 @@ func _on_recording_finished(file_path: String, duration_sec: float, file_size: i
 	var mb: float = float(file_size) / 1048576.0
 	var summary := "录屏已保存（%s · %.1f MB · %s）" % [ScreenRecorder.format_duration(duration_sec), mb, encoder_name]
 	_show_record_done_bar(summary)
-	if not _private and bool(_recorder_config.get("auto_play", true)) and FileAccess.file_exists(file_path):
+	var should_auto_play: bool = bool(_recorder.get_active_config().get("auto_play", _recorder_config.get("auto_play", true))) if _recorder != null else bool(_recorder_config.get("auto_play", true))
+	if not _private and should_auto_play and FileAccess.file_exists(file_path):
 		_receive_files(PackedStringArray([file_path]))
 
 
