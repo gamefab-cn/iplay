@@ -11,8 +11,6 @@ const SubtitleStyleDialog = preload("res://subtitle_style_dialog.gd")
 const MediaInfoDialog = preload("res://media_info_dialog.gd")
 const ScreenRecorder = preload("res://screen_recorder.gd")
 const RecorderDialog = preload("res://recorder_dialog.gd")
-const RegionSelector = preload("res://region_selector.gd")
-const RecordingPill = preload("res://recording_pill.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
 const SOFTWARE_DECODE_FLAG := "user://software-decode"
 const ENHANCE_MODE_FILE := "user://enhance-mode"
@@ -156,8 +154,8 @@ var _subtitle_dragging := false
 var _subtitle_drag_offset := Vector2.ZERO
 var _recorder: ScreenRecorder
 var _recorder_dialog: RecorderDialog
-var _region_selector: RegionSelector
-var _recording_pill: RecordingPill
+var _region_selecting := false
+var _native_pill_active := false
 var _recorder_config: Dictionary = {}
 var _pending_record_config: Dictionary = {}
 var _pre_record_window_mode := Window.MODE_WINDOWED
@@ -556,13 +554,15 @@ func _set_private(enabled: bool, persist: bool = true) -> void:
 		_regular_resume_position = float(regular_state.get("position", 0.0))
 	_private = enabled
 	if enabled:
+		if _region_selecting:
+			_region_selecting = false
+			if _recorder != null:
+				_recorder.close_native_region_selector()
 		if _recorder != null and _recorder.is_busy():
 			_recorder.shutdown()
 			_on_recorder_state_changed(ScreenRecorder.STATE_IDLE)
 		if _recorder_dialog != null and _recorder_dialog.visible:
 			_recorder_dialog.hide()
-		if _region_selector != null and _region_selector.visible:
-			_region_selector.hide()
 		if _record_done_bar != null:
 			_record_done_bar.hide()
 	_viewport.theme_type_variation = &"VideoViewportPrivate" if enabled else &"VideoViewport"
@@ -1925,16 +1925,46 @@ func _process(delta: float) -> void:
 			_capture_menu_hide_elapsed += delta
 			if _capture_menu_hide_elapsed >= CAPTURE_MENU_HIDE_DELAY:
 				_hide_capture_menu()
+	if _region_selecting and _recorder != null:
+		var sel_res: Dictionary = _recorder.poll_region_result()
+		var sel_status: int = int(sel_res.get("status", 0))
+		if sel_status == 1:
+			_region_selecting = false
+			var global_r := Rect2i(
+				int(sel_res.get("global_x", 0)), int(sel_res.get("global_y", 0)),
+				int(sel_res.get("width", 0)), int(sel_res.get("height", 0))
+			)
+			var local_r := Rect2i(
+				int(sel_res.get("local_x", 0)), int(sel_res.get("local_y", 0)),
+				int(sel_res.get("width", 0)), int(sel_res.get("height", 0))
+			)
+			_on_region_confirmed(global_r, local_r)
+		elif sel_status == 2:
+			_region_selecting = false
+			_on_region_cancelled()
 	if _recorder != null and _recorder.is_busy():
 		if _recorder.poll_stop_hotkey():
 			_stop_screen_recording()
-		elif _recording_pill != null and _recording_pill.visible:
-			_recording_pill.update_status(
-				_recorder.get_elapsed_seconds(),
-				_recorder.get_state() == ScreenRecorder.STATE_PAUSED,
-				_recorder.get_audio_level(),
-				delta
-			)
+		else:
+			var pill_action: int = _recorder.poll_pill_action()
+			if pill_action == 1:
+				var perr: String = _recorder.toggle_pause()
+				if not perr.is_empty():
+					_show_notice(perr, true)
+			elif pill_action == 2:
+				_stop_screen_recording()
+			elif pill_action == 3:
+				_recorder.set_mic_muted(not _recorder.is_mic_muted())
+			elif pill_action == 4:
+				_recorder.cancel_countdown()
+				_restore_after_recording()
+			if _native_pill_active and _recorder.is_busy():
+				_recorder.update_native_pill(
+					_recorder.get_elapsed_seconds(),
+					_recorder.get_state() == ScreenRecorder.STATE_PAUSED,
+					_recorder.get_audio_level(),
+					_recorder.is_mic_muted()
+				)
 	if _fullscreen_active:
 		if _should_keep_fullscreen_ui_visible():
 			_fullscreen_idle_elapsed = 0.0
@@ -2004,7 +2034,7 @@ func _update_controls() -> void:
 	_play_button.disabled = not (ready or ended or can_start_queue)
 	var playing: bool = ready and not bool(_state.get("paused", true))
 	var rec_busy: bool = _recorder != null and _recorder.is_busy()
-	OS.low_processor_usage_mode = not ((playing and bool(_state.get("video", false))) or rec_busy)
+	OS.low_processor_usage_mode = not ((playing and bool(_state.get("video", false))) or rec_busy or _region_selecting)
 	_play_button.text = "暂停" if playing else "播放"
 	_play_button.icon = _icons["pause"] if playing else _icons["play"]
 	_open_button.theme_type_variation = &"OpenButton" if (ready or not _path.is_empty()) else (&"OpenButtonPrivate" if _private else &"OpenButtonIdle")
@@ -2361,7 +2391,7 @@ func _has_modal_dialog_open() -> bool:
 			or (_media_info_dialog != null and _media_info_dialog.visible) \
 			or (_subtitle_file_dialog != null and _subtitle_file_dialog.visible) \
 			or (_recorder_dialog != null and _recorder_dialog.visible) \
-			or (_region_selector != null and _region_selector.visible)
+			or _region_selecting
 
 
 func _refresh_embedded_dialogs() -> void:
@@ -2524,31 +2554,6 @@ func _setup_recorder(headless: bool) -> void:
 	_recorder_dialog = RecorderDialog.new()
 	_recorder_dialog.start_requested.connect(_on_recorder_dialog_start)
 	add_child(_recorder_dialog)
-
-	_region_selector = RegionSelector.new()
-	_region_selector.region_confirmed.connect(_on_region_confirmed)
-	_region_selector.cancelled.connect(_on_region_cancelled)
-	add_child(_region_selector)
-
-	_recording_pill = RecordingPill.new()
-	_recording_pill.setup_icons(_icons)
-	_recording_pill.pause_toggled.connect(func() -> void:
-		if _recorder != null:
-			var err: String = _recorder.toggle_pause()
-			if not err.is_empty():
-				_show_notice(err, true)
-	)
-	_recording_pill.stop_requested.connect(_stop_screen_recording)
-	_recording_pill.mic_toggled.connect(func(muted: bool) -> void:
-		if _recorder != null:
-			_recorder.set_mic_muted(muted)
-	)
-	_recording_pill.countdown_cancelled.connect(func() -> void:
-		if _recorder != null:
-			_recorder.cancel_countdown()
-			_restore_after_recording()
-	)
-	add_child(_recording_pill)
 
 	_build_capture_hover_menu()
 	_build_record_done_bar()
@@ -2734,13 +2739,23 @@ func _on_recorder_dialog_start(cfg: Dictionary, target_hwnd: int) -> void:
 	if str(_recorder_config.get("mode", "")) == ScreenRecorder.MODE_REGION:
 		_pending_record_config = _recorder_config.duplicate(true)
 		var mon_info: Dictionary = _recorder.find_monitor(int(_recorder_config.get("monitor_index", 0)))
-		_region_selector.open_selector(mon_info)
+		if DisplayServer.get_name() != "headless":
+			_pre_record_window_mode = get_window().mode
+			get_window().mode = Window.MODE_MINIMIZED
+		OS.low_processor_usage_mode = false
+		if _recorder.open_native_region_selector(mon_info):
+			_region_selecting = true
+		else:
+			_pending_record_config = {}
+			_restore_after_recording()
+			_show_notice("无法打开系统桌面区域选框", true)
 		return
 	_begin_screen_recording(_recorder_config, Rect2i(), target_hwnd, Rect2i())
 
 
 func _on_region_confirmed(global_rect: Rect2i, local_rect: Rect2i) -> void:
 	if _private:
+		_restore_after_recording()
 		return
 	var cfg: Dictionary = _pending_record_config if not _pending_record_config.is_empty() else _recorder_config
 	_pending_record_config = {}
@@ -2749,6 +2764,7 @@ func _on_region_confirmed(global_rect: Rect2i, local_rect: Rect2i) -> void:
 
 func _on_region_cancelled() -> void:
 	_pending_record_config = {}
+	_restore_after_recording()
 
 
 func _begin_screen_recording(cfg: Dictionary, region_rect: Rect2i, target_hwnd: int, local_region_rect: Rect2i = Rect2i()) -> void:
@@ -2758,16 +2774,21 @@ func _begin_screen_recording(cfg: Dictionary, region_rect: Rect2i, target_hwnd: 
 		_media.toggle_pause()
 	var err: String = _recorder.start_recording(cfg, region_rect, target_hwnd, local_region_rect)
 	if not err.is_empty():
+		_restore_after_recording()
 		_show_notice(err, true)
 		return
 	if DisplayServer.get_name() != "headless":
-		_pre_record_window_mode = get_window().mode
-		get_window().mode = Window.MODE_MINIMIZED
+		var win := get_window()
+		if win.mode != Window.MODE_MINIMIZED:
+			_pre_record_window_mode = win.mode
+			win.mode = Window.MODE_MINIMIZED
 	var is_cd: bool = _recorder.get_state() == ScreenRecorder.STATE_COUNTDOWN
 	var has_mic: bool = bool(cfg.get("mic_audio", false))
-	_recording_pill.show_for_session(_recorder, has_mic, is_cd)
+	var mon_info: Dictionary = _recorder.find_monitor(int(cfg.get("monitor_index", 0)))
+	_native_pill_active = true
+	_recorder.show_native_pill(mon_info, has_mic, is_cd)
 	if is_cd:
-		_recording_pill.set_countdown_value(3)
+		_recorder.set_native_pill_countdown(3)
 
 
 func _stop_screen_recording() -> void:
@@ -2777,8 +2798,9 @@ func _stop_screen_recording() -> void:
 
 
 func _restore_after_recording() -> void:
-	if _recording_pill != null and _recording_pill.visible:
-		_recording_pill.hide()
+	_native_pill_active = false
+	if _recorder != null:
+		_recorder.hide_native_pill()
 	if DisplayServer.get_name() != "headless":
 		var win := get_window()
 		if win.mode == Window.MODE_MINIMIZED:
@@ -2787,8 +2809,8 @@ func _restore_after_recording() -> void:
 
 
 func _on_recorder_state_changed(state_name: String) -> void:
-	if state_name == ScreenRecorder.STATE_RECORDING and _recording_pill != null and _recording_pill.visible:
-		_recording_pill.switch_to_recording(_recorder, bool(_recorder_config.get("mic_audio", false)))
+	if state_name == ScreenRecorder.STATE_RECORDING and _native_pill_active and _recorder != null:
+		_recorder.switch_native_pill_to_recording(bool(_recorder_config.get("mic_audio", false)))
 	elif state_name == ScreenRecorder.STATE_IDLE:
 		_restore_after_recording()
 	_update_capture_menu_items()
@@ -2796,8 +2818,8 @@ func _on_recorder_state_changed(state_name: String) -> void:
 
 
 func _on_recorder_countdown_tick(seconds_left: int) -> void:
-	if _recording_pill != null and _recording_pill.visible:
-		_recording_pill.set_countdown_value(seconds_left)
+	if _native_pill_active and _recorder != null:
+		_recorder.set_native_pill_countdown(seconds_left)
 
 
 func _on_recording_finished(file_path: String, duration_sec: float, file_size: int, encoder_name: String) -> void:

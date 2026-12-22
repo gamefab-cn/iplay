@@ -885,8 +885,13 @@ func _check_screen_recorder(app: Control, media: Object) -> bool:
 	if monitors.is_empty() or not (monitors[0] is Dictionary) or int(monitors[0].get("width", 0)) <= 0:
 		return _fail_check("ScreenRecorder.list_monitors() returned invalid monitor list: " + str(monitors))
 	var native_rec: Object = recorder.get("_native")
-	if native_rec == null or not native_rec.has_method("start_wgc_segment") or not native_rec.has_method("list_monitors"):
-		return _fail_check("IplayRecorder missing start_wgc_segment or list_monitors bindings.")
+	if native_rec == null or not native_rec.has_method("start_wgc_segment") \
+			or not native_rec.has_method("list_monitors") \
+			or not native_rec.has_method("open_region_selector") \
+			or not native_rec.has_method("poll_region_result") \
+			or not native_rec.has_method("show_recording_pill") \
+			or not native_rec.has_method("poll_pill_action"):
+		return _fail_check("IplayRecorder missing native WGC/monitor/overlay bindings.")
 	var windows: Array = recorder.list_windows()
 	if not (windows is Array):
 		return _fail_check("IplayRecorder.list_windows() did not return an Array.")

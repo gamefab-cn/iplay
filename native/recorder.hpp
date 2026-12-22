@@ -27,6 +27,7 @@
 #include <dwmapi.h>
 #include <mmdeviceapi.h>
 #include "wgc_capture.hpp"
+#include "overlay_ui.hpp"
 
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
@@ -617,6 +618,8 @@ class IplayRecorder : public RefCounted {
     HANDLE job_handle = nullptr;
     iplay_rec::AudioPipeMixer audio_mixer;
     iplay_wgc::WgcWindowPipeCapture wgc_capture;
+    iplay_overlay::NativeRegionSelector region_selector;
+    iplay_overlay::NativeRecordingPill recording_pill;
     bool hotkey_was_down = false;
     bool active_session = false;
     std::string last_error;
@@ -772,6 +775,19 @@ protected:
         ClassDB::bind_method(D_METHOD("set_mic_muted", "muted"), &IplayRecorder::set_mic_muted);
         ClassDB::bind_method(D_METHOD("get_audio_level"), &IplayRecorder::get_audio_level);
         ClassDB::bind_method(D_METHOD("get_last_error"), &IplayRecorder::get_last_error);
+        ClassDB::bind_method(D_METHOD("open_region_selector", "mon_x", "mon_y", "mon_w", "mon_h"),
+                &IplayRecorder::open_region_selector);
+        ClassDB::bind_method(D_METHOD("close_region_selector"), &IplayRecorder::close_region_selector);
+        ClassDB::bind_method(D_METHOD("is_region_selector_open"), &IplayRecorder::is_region_selector_open);
+        ClassDB::bind_method(D_METHOD("poll_region_result"), &IplayRecorder::poll_region_result);
+        ClassDB::bind_method(D_METHOD("show_recording_pill", "screen_x", "screen_y", "screen_w", "show_mic", "is_countdown"),
+                &IplayRecorder::show_recording_pill);
+        ClassDB::bind_method(D_METHOD("hide_recording_pill"), &IplayRecorder::hide_recording_pill);
+        ClassDB::bind_method(D_METHOD("set_pill_countdown", "seconds_left"), &IplayRecorder::set_pill_countdown);
+        ClassDB::bind_method(D_METHOD("switch_pill_to_recording", "show_mic"), &IplayRecorder::switch_pill_to_recording);
+        ClassDB::bind_method(D_METHOD("update_recording_pill", "elapsed_sec", "paused", "audio_level", "mic_muted"),
+                &IplayRecorder::update_recording_pill);
+        ClassDB::bind_method(D_METHOD("poll_pill_action"), &IplayRecorder::poll_pill_action);
         ClassDB::bind_method(D_METHOD("shutdown"), &IplayRecorder::shutdown);
     }
 
@@ -785,7 +801,58 @@ public:
     }
 
     void shutdown() {
+        region_selector.close();
+        recording_pill.hide();
         stop_segment(3000);
+    }
+
+    bool open_region_selector(int mon_x, int mon_y, int mon_w, int mon_h) {
+        return region_selector.open(mon_x, mon_y, mon_w, mon_h);
+    }
+
+    void close_region_selector() {
+        region_selector.close();
+    }
+
+    bool is_region_selector_open() const {
+        return region_selector.is_open();
+    }
+
+    Dictionary poll_region_result() {
+        const iplay_overlay::RegionResult r = region_selector.poll_result();
+        Dictionary out;
+        out["status"] = r.status;
+        out["global_x"] = r.global_x;
+        out["global_y"] = r.global_y;
+        out["local_x"] = r.local_x;
+        out["local_y"] = r.local_y;
+        out["width"] = r.width;
+        out["height"] = r.height;
+        return out;
+    }
+
+    void show_recording_pill(int screen_x, int screen_y, int screen_w, bool show_mic, bool is_countdown) {
+        recording_pill.show(screen_x, screen_y, screen_w, show_mic, is_countdown);
+    }
+
+    void hide_recording_pill() {
+        recording_pill.hide();
+    }
+
+    void set_pill_countdown(int seconds_left) {
+        recording_pill.set_countdown(seconds_left);
+    }
+
+    void switch_pill_to_recording(bool show_mic) {
+        recording_pill.switch_to_recording(show_mic);
+    }
+
+    void update_recording_pill(double elapsed_sec, bool is_paused, float level, bool muted) {
+        recording_pill.update(elapsed_sec, is_paused, level, muted);
+    }
+
+    int poll_pill_action() {
+        return recording_pill.poll_action();
     }
 
     Array list_monitors() {

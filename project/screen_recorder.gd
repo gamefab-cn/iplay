@@ -242,6 +242,63 @@ func poll_stop_hotkey() -> bool:
 	return bool(_native.poll_stop_hotkey())
 
 
+func open_native_region_selector(monitor_info: Dictionary) -> bool:
+	if _native == null or DisplayServer.get_name() == "headless":
+		return false
+	var mx: int = int(monitor_info.get("x", 0))
+	var my: int = int(monitor_info.get("y", 0))
+	var mw: int = int(monitor_info.get("width", 1920))
+	var mh: int = int(monitor_info.get("height", 1080))
+	return bool(_native.open_region_selector(mx, my, mw, mh))
+
+
+func close_native_region_selector() -> void:
+	if _native != null:
+		_native.close_region_selector()
+
+
+func poll_region_result() -> Dictionary:
+	if _native == null:
+		return {"status": 0}
+	var r: Variant = _native.poll_region_result()
+	return r if r is Dictionary else {"status": 0}
+
+
+func show_native_pill(monitor_info: Dictionary, show_mic: bool, is_countdown: bool) -> void:
+	if _native == null or DisplayServer.get_name() == "headless":
+		return
+	var sx: int = int(monitor_info.get("x", 0))
+	var sy: int = int(monitor_info.get("y", 0))
+	var sw: int = int(monitor_info.get("width", 1920))
+	_native.show_recording_pill(sx, sy, sw, show_mic, is_countdown)
+
+
+func hide_native_pill() -> void:
+	if _native != null:
+		_native.hide_recording_pill()
+
+
+func set_native_pill_countdown(seconds_left: int) -> void:
+	if _native != null:
+		_native.set_pill_countdown(seconds_left)
+
+
+func switch_native_pill_to_recording(show_mic: bool) -> void:
+	if _native != null:
+		_native.switch_pill_to_recording(show_mic)
+
+
+func update_native_pill(elapsed_sec: float, is_paused: bool, level: float, muted: bool) -> void:
+	if _native != null:
+		_native.update_recording_pill(elapsed_sec, is_paused, level, muted)
+
+
+func poll_pill_action() -> int:
+	if _native == null:
+		return 0
+	return int(_native.poll_pill_action())
+
+
 func resolve_video_encoder(codec_pref: String) -> String:
 	var key: String = codec_pref if ENCODER_PREFS.has(codec_pref) else "h264"
 	if _encoder_cache.has(key):
