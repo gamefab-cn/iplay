@@ -2200,9 +2200,12 @@ public:
     }
 };
 
+#include "recorder.hpp"
+
 static void register_media(ModuleInitializationLevel level) {
     if (level == MODULE_INITIALIZATION_LEVEL_SCENE) {
         GDREGISTER_CLASS(IplayMedia);
+        GDREGISTER_CLASS(IplayRecorder);
     }
 }
 

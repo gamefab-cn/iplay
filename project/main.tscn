@@ -328,9 +328,8 @@ theme_type_variation = &"SubtleIconButton"
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
-tooltip_text = "保存当前视频画面（S）"
-disabled = true
-text = "截图"
+tooltip_text = "截图与屏幕录制（鼠标滑入展开菜单 · S 截图 / Ctrl+Shift+R 录屏）"
+text = "截图 ▾"
 
 [node name="Fullscreen" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
 unique_name_in_owner = true

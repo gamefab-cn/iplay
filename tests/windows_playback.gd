@@ -4,6 +4,7 @@ const DisplayScale = preload("res://display_scale.gd")
 const VideoShaders = preload("res://video_shaders.gd")
 const SubtitleModels = preload("res://subtitle_models.gd")
 const LiveSubtitles = preload("res://live_subtitles.gd")
+const ScreenRecorder = preload("res://screen_recorder.gd")
 
 
 func _ready() -> void:
@@ -101,6 +102,10 @@ func _ready() -> void:
 	if not _check_live_subtitles(app, media):
 		return
 
+	_trace("start_screen_recorder")
+	if not _check_screen_recorder(app, media):
+		return
+
 	_trace("start_queue")
 	if not await _check_queue(app, media):
 		return
@@ -109,7 +114,7 @@ func _ready() -> void:
 	if not await _check_portrait_and_viewport_scaling(app, media):
 		return
 	_trace("all_passed")
-	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, enhance, speed, context_menu, live_subtitles, playlist and privacy.")
+	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, enhance, speed, context_menu, live_subtitles, screen_recorder, playlist and privacy.")
 	get_tree().quit()
 
 
@@ -835,6 +840,108 @@ func _check_live_subtitles(app: Control, media: Object) -> bool:
 	app.call("_select_subtitle_language", "off", false)
 	if sub_button.button_pressed or sub_button.text != "字幕":
 		return _fail_check("Turning off subtitles did not restore Subtitle button state.")
+	return true
+
+
+func _check_screen_recorder(app: Control, media: Object) -> bool:
+	var recorder: ScreenRecorder = app.get("_recorder")
+	var capture_menu: PanelContainer = app.get("_capture_menu")
+	var capture_rec_btn: Button = app.get("_capture_rec_btn")
+	var capture_hint: Label = app.get("_capture_privacy_hint")
+	var screenshot_btn: Button = app.get_node("%Screenshot")
+	if recorder == null or capture_menu == null or capture_rec_btn == null or capture_hint == null:
+		return _fail_check("Screen recorder or hover capture menu components were not initialized.")
+	if not recorder.is_available():
+		return _fail_check("ScreenRecorder reported unavailable (missing IplayRecorder or ffmpeg.exe).")
+
+	# 1. Hovering %Screenshot must immediately reveal the merged capture menu.
+	capture_menu.hide()
+	screenshot_btn.mouse_entered.emit()
+	if not capture_menu.visible:
+		return _fail_check("Hovering %Screenshot did not open the capture dropdown menu.")
+	if capture_rec_btn.disabled or capture_hint.visible:
+		return _fail_check("Screen recording should be enabled in normal mode.")
+	app.call("_hide_capture_menu")
+
+	# 2. Privacy mode must strictly disable screen recording across hover menu, context menu, and direct action.
+	app.set("_private", true)
+	app.call("_update_capture_menu_items")
+	app.call("_rebuild_context_menu")
+	var ctx_menu: PopupMenu = app.get("_context_menu")
+	var rec_ctx_idx: int = ctx_menu.get_item_index(int(app.CTX_RECORD_SCREEN))
+	var rec_ctx_disabled: bool = rec_ctx_idx == -1 or ctx_menu.is_item_disabled(rec_ctx_idx)
+	var rec_btn_disabled: bool = capture_rec_btn.disabled
+	var rec_hint_shown: bool = capture_hint.visible
+	var open_blocked: bool = not bool(app.call("_open_recorder_dialog"))
+	app.set("_private", false)
+	app.call("_update_capture_menu_items")
+	if not rec_btn_disabled or not rec_hint_shown or not rec_ctx_disabled or not open_blocked:
+		return _fail_check("Privacy mode failed to disable screen recording: btn=%s hint=%s ctx=%s blocked=%s" % [
+			str(rec_btn_disabled), str(rec_hint_shown), str(rec_ctx_disabled), str(open_blocked)
+		])
+
+	# 3. Normal mode opens RecorderDialog cleanly and enumerates windows without crashing.
+	var windows: Array = recorder.list_windows()
+	if not (windows is Array):
+		return _fail_check("IplayRecorder.list_windows() did not return an Array.")
+	if not bool(app.call("_open_recorder_dialog")):
+		return _fail_check("Failed to open RecorderDialog in normal mode.")
+	var rec_dlg: AcceptDialog = app.get("_recorder_dialog")
+	if rec_dlg == null or not rec_dlg.visible:
+		return _fail_check("RecorderDialog did not become visible.")
+	rec_dlg.hide()
+
+	# 4. Even-pixel alignment & config persistence.
+	var aligned: Rect2i = ScreenRecorder.align_even_rect(Rect2i(11, 13, 641, 361))
+	if aligned != Rect2i(11, 13, 640, 360):
+		return _fail_check("Even rect alignment mismatch: " + str(aligned))
+	var tmp_cfg: String = OS.get_user_data_dir().path_join("test_rec_cfg_%d.json" % OS.get_process_id())
+	if not ScreenRecorder.save_config({
+		"mode": ScreenRecorder.MODE_WINDOW,
+		"fps": 30,
+		"codec": "hevc",
+		"quality": "ultra",
+		"sys_audio": true,
+		"mic_audio": true,
+		"draw_mouse": false,
+		"countdown": false,
+		"auto_play": false,
+	}, tmp_cfg):
+		return _fail_check("Failed to save screen recorder config.")
+	var reloaded: Dictionary = ScreenRecorder.load_config(tmp_cfg)
+	DirAccess.remove_absolute(tmp_cfg)
+	if str(reloaded.get("mode", "")) != ScreenRecorder.MODE_WINDOW or int(reloaded.get("fps", 0)) != 30 \
+			or str(reloaded.get("codec", "")) != "hevc" or str(reloaded.get("quality", "")) != "ultra" \
+			or not bool(reloaded.get("mic_audio", false)) or bool(reloaded.get("draw_mouse", true)):
+		return _fail_check("Screen recorder config persistence mismatch: " + str(reloaded))
+
+	# 5. Verify bundled FFmpeg can resolve a working H.264 encoder and mux standard MP4 + AAC.
+	var resolved_enc: String = recorder.resolve_video_encoder("h264")
+	if resolved_enc.is_empty():
+		return _fail_check("Could not resolve any working H.264/fallback video encoder.")
+	var runtime_dir: String = str(app.get("_runtime_dir"))
+	var tmp_mp4: String = OS.get_user_data_dir().path_join("test_rec_mux_%d.mp4" % OS.get_process_id())
+	var mux_rc: int = int(media.run_hidden_sync(
+		runtime_dir.path_join("ffmpeg.exe"),
+		PackedStringArray([
+			"-hide_banner", "-v", "error", "-y",
+			"-f", "lavfi", "-i", "color=c=blue:s=320x180:d=0.25",
+			"-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=0.25",
+			"-c:v", resolved_enc, "-c:a", "aac", "-shortest", "-movflags", "+faststart",
+			tmp_mp4,
+		]),
+		runtime_dir,
+		10000
+	))
+	var mp4_ok := mux_rc == 0 and FileAccess.file_exists(tmp_mp4)
+	if FileAccess.file_exists(tmp_mp4):
+		var fa := FileAccess.open(tmp_mp4, FileAccess.READ)
+		mp4_ok = mp4_ok and fa != null and fa.get_length() > 512
+		if fa != null:
+			fa.close()
+		DirAccess.remove_absolute(tmp_mp4)
+	if not mp4_ok:
+		return _fail_check("Bundled FFmpeg failed to encode test MP4 with %s + aac (rc=%d)." % [resolved_enc, mux_rc])
 	return true
 
 

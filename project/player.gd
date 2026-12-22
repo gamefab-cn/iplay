@@ -9,6 +9,10 @@ const LiveSubtitles = preload("res://live_subtitles.gd")
 const SubtitleDialog = preload("res://subtitle_dialog.gd")
 const SubtitleStyleDialog = preload("res://subtitle_style_dialog.gd")
 const MediaInfoDialog = preload("res://media_info_dialog.gd")
+const ScreenRecorder = preload("res://screen_recorder.gd")
+const RecorderDialog = preload("res://recorder_dialog.gd")
+const RegionSelector = preload("res://region_selector.gd")
+const RecordingPill = preload("res://recording_pill.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
 const SOFTWARE_DECODE_FLAG := "user://software-decode"
 const ENHANCE_MODE_FILE := "user://enhance-mode"
@@ -36,6 +40,7 @@ const TEMP_BOOST_SPEED := 2.0
 const TEMP_BOOST_HOLD_DELAY := 0.28
 const FULLSCREEN_IDLE_HIDE_DELAY := 2.5
 const FULLSCREEN_UI_FADE_DURATION := 0.18
+const CAPTURE_MENU_HIDE_DELAY := 0.18
 const CTX_PLAY_PAUSE := 1
 const CTX_PREV := 2
 const CTX_NEXT := 3
@@ -46,6 +51,7 @@ const CTX_MEDIA_INFO := 7
 const CTX_REVEAL_FILE := 8
 const CTX_SCREENSHOT := 9
 const CTX_FULLSCREEN := 10
+const CTX_RECORD_SCREEN := 11
 const CTX_VIDEO_ROTATE := 100
 const CTX_VIDEO_FLIP_H := 101
 const CTX_VIDEO_RESET := 102
@@ -148,6 +154,22 @@ var _subtitle_style_box: StyleBoxFlat
 var _subtitle_previewing := false
 var _subtitle_dragging := false
 var _subtitle_drag_offset := Vector2.ZERO
+var _recorder: ScreenRecorder
+var _recorder_dialog: RecorderDialog
+var _region_selector: RegionSelector
+var _recording_pill: RecordingPill
+var _recorder_config: Dictionary = {}
+var _pending_record_config: Dictionary = {}
+var _pre_record_window_mode := Window.MODE_WINDOWED
+var _last_recorded_path := ""
+var _capture_menu: PanelContainer
+var _capture_shot_btn: Button
+var _capture_rec_btn: Button
+var _capture_privacy_hint: Label
+var _capture_menu_hide_elapsed := 0.0
+var _record_done_bar: PanelContainer
+var _record_done_label: Label
+var _record_done_version := 0
 var _open_error := ""
 var _advanced_automatically := false
 var _handled_end := false
@@ -249,6 +271,7 @@ func _ready() -> void:
 	_enhance.pressed.connect(_cycle_enhance_mode)
 	_setup_subtitles(headless)
 	_setup_speed()
+	_setup_recorder(headless)
 	_setup_context_menu()
 	_update_fullscreen_controls()
 	_home = OS.get_environment("USERPROFILE")
@@ -261,7 +284,7 @@ func _ready() -> void:
 	_play_button.pressed.connect(_toggle_play)
 	_frame_back.pressed.connect(func() -> void: _step_frame(false))
 	_frame_forward.pressed.connect(func() -> void: _step_frame(true))
-	_screenshot.pressed.connect(_take_screenshot)
+	_screenshot.pressed.connect(_on_capture_button_pressed)
 	_files.files_selected.connect(_receive_files)
 	_private_files.files_selected.connect(func(paths: PackedStringArray) -> void: _open_private_file(paths[0]))
 	%Private.toggled.connect(_set_private)
@@ -342,6 +365,9 @@ func _exit_tree() -> void:
 	if _live_subtitles != null:
 		_live_subtitles.shutdown()
 		_live_subtitles = null
+	if _recorder != null:
+		_recorder.shutdown()
+		_recorder = null
 	if _picture != null:
 		_picture.texture = null
 	_texture = null
@@ -529,11 +555,22 @@ func _set_private(enabled: bool, persist: bool = true) -> void:
 		_regular_resume_id = _queue.current if regular_state.get("loaded", false) else 0
 		_regular_resume_position = float(regular_state.get("position", 0.0))
 	_private = enabled
+	if enabled:
+		if _recorder != null and _recorder.is_busy():
+			_recorder.shutdown()
+			_on_recorder_state_changed(ScreenRecorder.STATE_IDLE)
+		if _recorder_dialog != null and _recorder_dialog.visible:
+			_recorder_dialog.hide()
+		if _region_selector != null and _region_selector.visible:
+			_region_selector.hide()
+		if _record_done_bar != null:
+			_record_done_bar.hide()
 	_viewport.theme_type_variation = &"VideoViewportPrivate" if enabled else &"VideoViewport"
 	_position.theme_type_variation = &"PrivacySlider" if enabled else &""
 	_privacy_corner.visible = enabled
 	_emblem_icon.texture = _icons["emblem_privacy"] if enabled else _icons["emblem_ice"]
 	%Private.icon = _icons["shield_lock"] if enabled else _icons["shield"]
+	_update_capture_menu_items()
 	_update_fullscreen_controls()
 	_stop_media()
 	_refresh_queue()
@@ -1454,7 +1491,11 @@ func _rebuild_context_menu() -> void:
 		_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_REVEAL_FILE), not can_reveal)
 	_context_menu.add_separator()
 	_context_menu.add_item("截图", CTX_SCREENSHOT)
-	_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_SCREENSHOT), _screenshot.disabled)
+	_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_SCREENSHOT), _texture == null)
+	var rec_busy: bool = _recorder != null and _recorder.is_busy()
+	var rec_label: String = "停止屏幕录制（Ctrl+Shift+R）" if rec_busy else ("屏幕录制（隐私模式已禁用）" if _private else "屏幕录制…（Ctrl+Shift+R）")
+	_context_menu.add_item(rec_label, CTX_RECORD_SCREEN)
+	_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_RECORD_SCREEN), _private or _recorder == null or not _recorder.is_available())
 	_context_menu.add_item("退出全屏" if _is_fullscreen() else "切换全屏", CTX_FULLSCREEN)
 
 
@@ -1491,6 +1532,8 @@ func _on_context_menu_selected(id: int) -> void:
 			_reveal_current_file()
 		CTX_SCREENSHOT:
 			_take_screenshot()
+		CTX_RECORD_SCREEN:
+			_trigger_record_action()
 		CTX_FULLSCREEN:
 			_toggle_fullscreen()
 
@@ -1867,6 +1910,31 @@ func _process(delta: float) -> void:
 			_right_hold_elapsed += delta
 			if _right_hold_elapsed >= TEMP_BOOST_HOLD_DELAY:
 				_start_temp_speed_boost()
+	if _capture_menu != null and _capture_menu.visible:
+		var mpos: Vector2 = get_global_mouse_position()
+		var btn_rect: Rect2 = _screenshot.get_global_rect()
+		var menu_rect: Rect2 = _capture_menu.get_global_rect()
+		var bridge_top: float = minf(btn_rect.position.y, menu_rect.position.y)
+		var bridge_bottom: float = maxf(btn_rect.end.y, menu_rect.end.y)
+		var bridge_left: float = minf(btn_rect.position.x, menu_rect.position.x) - 6.0
+		var bridge_right: float = maxf(btn_rect.end.x, menu_rect.end.x) + 6.0
+		var bridge_rect := Rect2(bridge_left, bridge_top - 4.0, bridge_right - bridge_left, bridge_bottom - bridge_top + 8.0)
+		if bridge_rect.has_point(mpos):
+			_capture_menu_hide_elapsed = 0.0
+		else:
+			_capture_menu_hide_elapsed += delta
+			if _capture_menu_hide_elapsed >= CAPTURE_MENU_HIDE_DELAY:
+				_hide_capture_menu()
+	if _recorder != null and _recorder.is_busy():
+		if _recorder.poll_stop_hotkey():
+			_stop_screen_recording()
+		elif _recording_pill != null and _recording_pill.visible:
+			_recording_pill.update_status(
+				_recorder.get_elapsed_seconds(),
+				_recorder.get_state() == ScreenRecorder.STATE_PAUSED,
+				_recorder.get_audio_level(),
+				delta
+			)
 	if _fullscreen_active:
 		if _should_keep_fullscreen_ui_visible():
 			_fullscreen_idle_elapsed = 0.0
@@ -1935,7 +2003,8 @@ func _update_controls() -> void:
 	var can_start_queue := not _private and _path.is_empty() and not _queue.entries.is_empty()
 	_play_button.disabled = not (ready or ended or can_start_queue)
 	var playing: bool = ready and not bool(_state.get("paused", true))
-	OS.low_processor_usage_mode = not (playing and bool(_state.get("video", false)))
+	var rec_busy: bool = _recorder != null and _recorder.is_busy()
+	OS.low_processor_usage_mode = not ((playing and bool(_state.get("video", false))) or rec_busy)
 	_play_button.text = "暂停" if playing else "播放"
 	_play_button.icon = _icons["pause"] if playing else _icons["play"]
 	_open_button.theme_type_variation = &"OpenButton" if (ready or not _path.is_empty()) else (&"OpenButtonPrivate" if _private else &"OpenButtonIdle")
@@ -1995,7 +2064,8 @@ func _update_video_tools() -> void:
 	var video: bool = _state.get("video", false)
 	_frame_forward.disabled = not video
 	_frame_back.disabled = not video or not _state.get("seekable", false)
-	_screenshot.disabled = _texture == null
+	_screenshot.disabled = false
+	_update_capture_menu_items()
 
 
 func _step_frame(forward: bool) -> void:
@@ -2057,8 +2127,11 @@ func _toggle_fullscreen() -> void:
 func _update_fullscreen_controls() -> void:
 	var fullscreen := _is_fullscreen()
 	var compact: bool = _is_compact_layout()
+	var rec_busy: bool = _recorder != null and _recorder.is_busy()
 	if _icons.has("fullscreen"):
 		_fullscreen.icon = _icons["fullscreen_exit"] if fullscreen else _icons["fullscreen"]
+	if _icons.has("camera") and _icons.has("record"):
+		_screenshot.icon = _icons["record"] if rec_busy else _icons["camera"]
 	_margin.add_theme_constant_override("margin_left", 0 if fullscreen else 14)
 	_margin.add_theme_constant_override("margin_top", 0 if fullscreen else 12)
 	_margin.add_theme_constant_override("margin_right", 0 if fullscreen else 14)
@@ -2070,7 +2143,7 @@ func _update_fullscreen_controls() -> void:
 	_fullscreen.custom_minimum_size = Vector2(32 if compact else 0, 32)
 	%QueueToggle.custom_minimum_size = Vector2(32 if compact else 0, 32)
 	_open_button.custom_minimum_size = Vector2(34 if compact else 0, 34)
-	_screenshot.text = "" if compact else "截图"
+	_screenshot.text = "" if compact else ("停止录屏" if rec_busy else "截图 ▾")
 	_fullscreen.text = "" if compact else ("退出全屏" if fullscreen else "全屏")
 	%Private.text = "" if compact else ("隐私模式已开启" if _private else "隐私模式")
 	%QueueToggle.text = "" if compact else "列表"
@@ -2140,6 +2213,8 @@ func _should_keep_fullscreen_ui_visible() -> bool:
 	if _speed_menu != null and _speed_menu.visible:
 		return true
 	if _context_menu != null and _context_menu.visible:
+		return true
+	if _capture_menu != null and _capture_menu.visible:
 		return true
 	if _fullscreen_ui_visible and _control_deck.visible:
 		var mouse_pos: Vector2 = get_global_mouse_position()
@@ -2284,7 +2359,9 @@ func _has_modal_dialog_open() -> bool:
 			or (_subtitle_dialog != null and _subtitle_dialog.visible) \
 			or (_subtitle_style_dialog != null and _subtitle_style_dialog.visible) \
 			or (_media_info_dialog != null and _media_info_dialog.visible) \
-			or (_subtitle_file_dialog != null and _subtitle_file_dialog.visible)
+			or (_subtitle_file_dialog != null and _subtitle_file_dialog.visible) \
+			or (_recorder_dialog != null and _recorder_dialog.visible) \
+			or (_region_selector != null and _region_selector.visible)
 
 
 func _refresh_embedded_dialogs() -> void:
@@ -2386,6 +2463,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if event.keycode == KEY_O and event.ctrl_pressed and _media != null:
 		_choose_file()
+	elif event.keycode == KEY_R and event.ctrl_pressed and event.shift_pressed and not event.alt_pressed:
+		_trigger_record_action()
 	elif event.keycode == KEY_F11 or (event.keycode == KEY_ESCAPE and _is_fullscreen()):
 		_toggle_fullscreen()
 	elif not event.ctrl_pressed and not event.alt_pressed and not event.meta_pressed:
@@ -2427,3 +2506,331 @@ func _format_time(time: float) -> String:
 	if hours > 0:
 		return "%d:%02d:%02d" % [hours, minutes, seconds % 60]
 	return "%02d:%02d" % [minutes, seconds % 60]
+
+
+# ==================== Screen Recording & Hover Capture Menu ====================
+
+func _setup_recorder(headless: bool) -> void:
+	_recorder = ScreenRecorder.new()
+	_recorder.setup(_media, _runtime_dir)
+	_recorder.state_changed.connect(_on_recorder_state_changed)
+	_recorder.countdown_tick.connect(_on_recorder_countdown_tick)
+	_recorder.recording_finished.connect(_on_recording_finished)
+	_recorder.recording_failed.connect(_on_recording_failed)
+	add_child(_recorder)
+
+	_recorder_config = ScreenRecorder.default_config() if headless else ScreenRecorder.load_config()
+
+	_recorder_dialog = RecorderDialog.new()
+	_recorder_dialog.start_requested.connect(_on_recorder_dialog_start)
+	add_child(_recorder_dialog)
+
+	_region_selector = RegionSelector.new()
+	_region_selector.region_confirmed.connect(_on_region_confirmed)
+	_region_selector.cancelled.connect(_on_region_cancelled)
+	add_child(_region_selector)
+
+	_recording_pill = RecordingPill.new()
+	_recording_pill.setup_icons(_icons)
+	_recording_pill.pause_toggled.connect(func() -> void:
+		if _recorder != null:
+			var err: String = _recorder.toggle_pause()
+			if not err.is_empty():
+				_show_notice(err, true)
+	)
+	_recording_pill.stop_requested.connect(_stop_screen_recording)
+	_recording_pill.mic_toggled.connect(func(muted: bool) -> void:
+		if _recorder != null:
+			_recorder.set_mic_muted(muted)
+	)
+	_recording_pill.countdown_cancelled.connect(func() -> void:
+		if _recorder != null:
+			_recorder.cancel_countdown()
+			_restore_after_recording()
+	)
+	add_child(_recording_pill)
+
+	_build_capture_hover_menu()
+	_build_record_done_bar()
+	_screenshot.mouse_entered.connect(_show_capture_menu)
+	_update_capture_menu_items()
+
+
+func _build_capture_hover_menu() -> void:
+	_capture_menu = PanelContainer.new()
+	_capture_menu.visible = false
+	_capture_menu.top_level = true
+	_capture_menu.z_index = 100
+	_capture_menu.add_theme_stylebox_override("panel", UiTheme.flat(
+		UiTheme.BG_SURFACE, 10, UiTheme.BORDER_STRONG, 1, 6.0, 6.0, 6.0, 6.0, 14, 0.55
+	))
+	_capture_menu.mouse_entered.connect(func() -> void: _capture_menu_hide_elapsed = 0.0)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 4)
+	_capture_menu.add_child(vbox)
+
+	_capture_shot_btn = Button.new()
+	_capture_shot_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_capture_shot_btn.custom_minimum_size = Vector2(218, 32)
+	_capture_shot_btn.text = "截取当前画面    S"
+	if _icons.has("camera"):
+		_capture_shot_btn.icon = _icons["camera"]
+	_capture_shot_btn.pressed.connect(func() -> void:
+		_hide_capture_menu()
+		_take_screenshot()
+	)
+	vbox.add_child(_capture_shot_btn)
+
+	var sep := HSeparator.new()
+	vbox.add_child(sep)
+
+	_capture_rec_btn = Button.new()
+	_capture_rec_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_capture_rec_btn.custom_minimum_size = Vector2(218, 32)
+	_capture_rec_btn.text = "屏幕录制…    Ctrl+Shift+R"
+	if _icons.has("record"):
+		_capture_rec_btn.icon = _icons["record"]
+	_capture_rec_btn.pressed.connect(func() -> void:
+		_hide_capture_menu()
+		_trigger_record_action()
+	)
+	vbox.add_child(_capture_rec_btn)
+
+	_capture_privacy_hint = Label.new()
+	_capture_privacy_hint.visible = false
+	_capture_privacy_hint.text = "隐私模式下已禁用录屏"
+	_capture_privacy_hint.add_theme_color_override("font_color", UiTheme.PRIVACY)
+	_capture_privacy_hint.add_theme_font_size_override("font_size", 12)
+	_capture_privacy_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	vbox.add_child(_capture_privacy_hint)
+
+	add_child(_capture_menu)
+
+
+func _build_record_done_bar() -> void:
+	_record_done_bar = PanelContainer.new()
+	_record_done_bar.visible = false
+	_record_done_bar.add_theme_stylebox_override("panel", UiTheme.flat(
+		Color(0.067, 0.090, 0.137, 0.92), 10, UiTheme.ACCENT_BORDER, 1, 12.0, 8.0, 12.0, 8.0, 14, 0.55
+	))
+	_record_done_bar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_record_done_bar.size_flags_vertical = Control.SIZE_SHRINK_END
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	_record_done_bar.add_child(row)
+
+	_record_done_label = Label.new()
+	_record_done_label.add_theme_color_override("font_color", UiTheme.TEXT_PRIMARY)
+	row.add_child(_record_done_label)
+
+	var reveal_btn := Button.new()
+	reveal_btn.text = "定位文件"
+	reveal_btn.custom_minimum_size = Vector2(0, 26)
+	reveal_btn.pressed.connect(func() -> void:
+		_record_done_bar.hide()
+		_reveal_file_path(_last_recorded_path)
+	)
+	row.add_child(reveal_btn)
+
+	var again_btn := Button.new()
+	again_btn.text = "再录一段"
+	again_btn.custom_minimum_size = Vector2(0, 26)
+	again_btn.pressed.connect(func() -> void:
+		_record_done_bar.hide()
+		_open_recorder_dialog()
+	)
+	row.add_child(again_btn)
+
+	var overlays: Control = _notice.get_parent() as Control
+	if overlays != null:
+		overlays.add_child(_record_done_bar)
+
+
+func _update_capture_menu_items() -> void:
+	if _capture_shot_btn == null or _capture_rec_btn == null:
+		return
+	var rec_busy: bool = _recorder != null and _recorder.is_busy()
+	var rec_avail: bool = _recorder != null and _recorder.is_available()
+	_capture_shot_btn.disabled = _texture == null
+	_capture_rec_btn.disabled = _private or not rec_avail
+	if rec_busy:
+		_capture_rec_btn.text = "停止录屏    Ctrl+Shift+R"
+	else:
+		_capture_rec_btn.text = "屏幕录制…    Ctrl+Shift+R"
+	if _icons.has("record") and _icons.has("record_disabled"):
+		_capture_rec_btn.icon = _icons["record_disabled"] if _capture_rec_btn.disabled else _icons["record"]
+	if _capture_privacy_hint != null:
+		_capture_privacy_hint.visible = _private
+
+
+func _show_capture_menu() -> void:
+	if _capture_menu == null or _has_modal_dialog_open():
+		return
+	_update_capture_menu_items()
+	_capture_menu_hide_elapsed = 0.0
+	_capture_menu.reset_size()
+	var menu_size: Vector2 = _capture_menu.get_combined_minimum_size()
+	var btn_rect: Rect2 = _screenshot.get_global_rect()
+	var vp_size: Vector2 = get_viewport_rect().size
+	var x: float = clampf(btn_rect.position.x, 6.0, maxf(6.0, vp_size.x - menu_size.x - 6.0))
+	var y: float = maxf(6.0, btn_rect.position.y - menu_size.y - 6.0)
+	_capture_menu.position = Vector2(x, y)
+	_capture_menu.show()
+
+
+func _hide_capture_menu() -> void:
+	if _capture_menu != null and _capture_menu.visible:
+		_capture_menu.hide()
+	_capture_menu_hide_elapsed = 0.0
+
+
+func _on_capture_button_pressed() -> void:
+	if _recorder != null and _recorder.is_busy():
+		_hide_capture_menu()
+		_stop_screen_recording()
+		return
+	if _texture != null:
+		_hide_capture_menu()
+		_take_screenshot()
+	elif _capture_menu != null and _capture_menu.visible:
+		_hide_capture_menu()
+	else:
+		_show_capture_menu()
+
+
+func _trigger_record_action() -> bool:
+	if _recorder == null:
+		return false
+	if _recorder.is_busy():
+		_stop_screen_recording()
+		return true
+	return _open_recorder_dialog()
+
+
+func _open_recorder_dialog() -> bool:
+	if _private:
+		_show_notice("隐私模式下已禁用录屏", true)
+		return false
+	if _recorder == null or not _recorder.is_available():
+		_show_notice("未找到录屏组件或内置 FFmpeg", true)
+		return false
+	if _recorder.is_busy():
+		return false
+	_hide_capture_menu()
+	var available: Vector2i = DisplayScale.available_dialog_size(DisplayScale.logical_viewport_size(get_window()))
+	_recorder_dialog.open_dialog(_recorder, _recorder_config, available)
+	return true
+
+
+func _on_recorder_dialog_start(cfg: Dictionary, target_hwnd: int) -> void:
+	if _private:
+		_show_notice("隐私模式下已禁用录屏", true)
+		return
+	_recorder_config = ScreenRecorder.normalize_config(cfg)
+	if DisplayServer.get_name() != "headless":
+		ScreenRecorder.save_config(_recorder_config)
+	if str(_recorder_config.get("mode", "")) == ScreenRecorder.MODE_REGION:
+		_pending_record_config = _recorder_config.duplicate(true)
+		_region_selector.open_selector()
+		return
+	_begin_screen_recording(_recorder_config, Rect2i(), target_hwnd)
+
+
+func _on_region_confirmed(rect: Rect2i) -> void:
+	if _private:
+		return
+	var cfg: Dictionary = _pending_record_config if not _pending_record_config.is_empty() else _recorder_config
+	_pending_record_config = {}
+	_begin_screen_recording(cfg, rect, 0)
+
+
+func _on_region_cancelled() -> void:
+	_pending_record_config = {}
+
+
+func _begin_screen_recording(cfg: Dictionary, region_rect: Rect2i, target_hwnd: int) -> void:
+	if _private or _recorder == null:
+		return
+	if _media != null and bool(_state.get("loaded", false)) and not bool(_state.get("paused", true)):
+		_media.toggle_pause()
+	var err: String = _recorder.start_recording(cfg, region_rect, target_hwnd)
+	if not err.is_empty():
+		_show_notice(err, true)
+		return
+	if DisplayServer.get_name() != "headless":
+		_pre_record_window_mode = get_window().mode
+		get_window().mode = Window.MODE_MINIMIZED
+	var is_cd: bool = _recorder.get_state() == ScreenRecorder.STATE_COUNTDOWN
+	var has_mic: bool = bool(cfg.get("mic_audio", false))
+	_recording_pill.show_for_session(_recorder, has_mic, is_cd)
+	if is_cd:
+		_recording_pill.set_countdown_value(3)
+
+
+func _stop_screen_recording() -> void:
+	if _recorder == null or not _recorder.is_busy():
+		return
+	_recorder.stop_recording()
+
+
+func _restore_after_recording() -> void:
+	if _recording_pill != null and _recording_pill.visible:
+		_recording_pill.hide()
+	if DisplayServer.get_name() != "headless":
+		var win := get_window()
+		if win.mode == Window.MODE_MINIMIZED:
+			win.mode = _pre_record_window_mode if _pre_record_window_mode != Window.MODE_MINIMIZED else Window.MODE_WINDOWED
+		win.grab_focus()
+
+
+func _on_recorder_state_changed(state_name: String) -> void:
+	if state_name == ScreenRecorder.STATE_RECORDING and _recording_pill != null and _recording_pill.visible:
+		_recording_pill.switch_to_recording(_recorder, bool(_recorder_config.get("mic_audio", false)))
+	elif state_name == ScreenRecorder.STATE_IDLE:
+		_restore_after_recording()
+	_update_capture_menu_items()
+	_update_fullscreen_controls()
+
+
+func _on_recorder_countdown_tick(seconds_left: int) -> void:
+	if _recording_pill != null and _recording_pill.visible:
+		_recording_pill.set_countdown_value(seconds_left)
+
+
+func _on_recording_finished(file_path: String, duration_sec: float, file_size: int, encoder_name: String) -> void:
+	_restore_after_recording()
+	_last_recorded_path = file_path
+	var mb: float = float(file_size) / 1048576.0
+	var summary := "录屏已保存（%s · %.1f MB · %s）" % [ScreenRecorder.format_duration(duration_sec), mb, encoder_name]
+	_show_record_done_bar(summary)
+	if not _private and bool(_recorder_config.get("auto_play", true)) and FileAccess.file_exists(file_path):
+		_receive_files(PackedStringArray([file_path]))
+
+
+func _on_recording_failed(message: String) -> void:
+	_restore_after_recording()
+	_show_notice(message, true)
+
+
+func _show_record_done_bar(text: String) -> void:
+	if _record_done_bar == null or _record_done_label == null:
+		_show_notice(text)
+		return
+	_record_done_version += 1
+	var ver: int = _record_done_version
+	_record_done_label.text = text
+	_record_done_bar.show()
+	await get_tree().create_timer(7.0).timeout
+	if _record_done_version == ver and _record_done_bar != null:
+		_record_done_bar.hide()
+
+
+func _reveal_file_path(path: String) -> bool:
+	if _private or path.is_empty() or not FileAccess.file_exists(path):
+		return false
+	var win_path: String = path.replace("/", "\\")
+	if DisplayServer.get_name() != "headless":
+		OS.create_process("explorer.exe", PackedStringArray(["/select," + win_path]))
+	return true

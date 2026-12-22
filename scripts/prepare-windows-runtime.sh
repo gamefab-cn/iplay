@@ -42,10 +42,12 @@ pkgconfig="$(cygpath -m "$prefix/lib/pkgconfig")"
         --disable-programs --enable-ffmpeg --enable-shared --disable-static \
         --enable-w32threads --disable-pthreads \
         --enable-d3d11va --enable-d3d12va --enable-dxva2 \
-        --enable-ffnvcodec --enable-nvdec \
+        --enable-ffnvcodec --enable-nvdec --enable-nvenc \
+        --enable-mediafoundation \
         --enable-vulkan --enable-libvpl --enable-libdav1d \
         --enable-network --enable-schannel \
-        --disable-encoders --enable-encoder=mpeg4,pcm_s16le
+        --disable-encoders \
+        --enable-encoder=mpeg4,pcm_s16le,aac,h264_mf,hevc_mf,h264_nvenc,hevc_nvenc,av1_nvenc,h264_qsv,hevc_qsv,av1_qsv
     for macro in \
         CONFIG_H264_NVDEC_HWACCEL CONFIG_HEVC_NVDEC_HWACCEL CONFIG_AV1_NVDEC_HWACCEL \
         CONFIG_VP8_NVDEC_HWACCEL CONFIG_VP9_NVDEC_HWACCEL CONFIG_MPEG1_NVDEC_HWACCEL \
@@ -61,7 +63,11 @@ pkgconfig="$(cygpath -m "$prefix/lib/pkgconfig")"
         CONFIG_H264_QSV_DECODER CONFIG_HEVC_QSV_DECODER CONFIG_AV1_QSV_DECODER \
         CONFIG_VP8_QSV_DECODER CONFIG_VP9_QSV_DECODER CONFIG_MPEG2_QSV_DECODER \
         CONFIG_VC1_QSV_DECODER CONFIG_MJPEG_QSV_DECODER CONFIG_VVC_QSV_DECODER \
-        CONFIG_LIBDAV1D_DECODER; do
+        CONFIG_LIBDAV1D_DECODER \
+        CONFIG_AAC_ENCODER CONFIG_H264_MF_ENCODER CONFIG_HEVC_MF_ENCODER \
+        CONFIG_H264_NVENC_ENCODER CONFIG_HEVC_NVENC_ENCODER CONFIG_AV1_NVENC_ENCODER \
+        CONFIG_H264_QSV_ENCODER CONFIG_HEVC_QSV_ENCODER CONFIG_AV1_QSV_ENCODER \
+        CONFIG_GDIGRAB_INDEV CONFIG_DDAGRAB_FILTER; do
         grep -Fxq "#define ${macro} 1" config_components.h || {
             echo "FFmpeg did not enable ${macro}." >&2
             exit 1

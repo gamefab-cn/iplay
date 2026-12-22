@@ -166,6 +166,10 @@ static func create_icons() -> Dictionary:
 		"enhance": svg_icon(_svg_wrap(14, '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M18.5 3.5v3"/><path d="M17 5h3"/><path d="M5.5 17v3"/><path d="M4 18.5h3"/>', "1.7")),
 		"subtitle": svg_icon(_svg_wrap(14, '<rect x="3" y="5" width="18" height="14" rx="2.2"/><path d="M7 11.5h4"/><path d="M13 11.5h4"/><path d="M7 15h6"/><path d="M15 15h2"/>', "1.7")),
 		"speed": svg_icon(_svg_wrap(14, '<path d="M4.2 15.8A8.5 8.5 0 1 1 19.8 15.8"/><path d="M12 13l4.2-4.2"/><circle cx="12" cy="13" r="1.4" fill="#ffffff" stroke="none"/>', "1.7")),
+		"record": svg_icon('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" stroke="#F87171" stroke-width="1.9"/><circle cx="12" cy="12" r="4.5" fill="#EF4444"/></svg>'),
+		"record_disabled": svg_icon('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" stroke="#64748B" stroke-width="1.9"/><circle cx="12" cy="12" r="4.5" fill="#64748B"/></svg>'),
+		"mic": svg_icon(_svg_wrap(14, '<path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 11v1a7 7 0 0 1-14 0v-1"/><path d="M12 19v3"/>', "1.8")),
+		"mic_off": svg_icon('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#F87171" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 11v1a7 7 0 0 1-14 0v-1"/><path d="M12 19v3"/><path d="M4 4l16 16"/></svg>'),
 		"emblem_ice": svg_icon(
 			'<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 64 64" fill="none">'
 			+ '<rect x="2" y="2" width="60" height="60" rx="14" fill="#0B0F17" stroke="#253349" stroke-width="2.5"/>'
