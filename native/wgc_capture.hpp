@@ -645,8 +645,8 @@ private:
                 init_done.store(true);
                 return;
             }
-            cap_w = std::max(2, ((rc.right - rc.left) / 2) * 2);
-            cap_h = std::max(2, ((rc.bottom - rc.top) / 2) * 2);
+            cap_w = std::max<int>(2, static_cast<int>(((rc.right - rc.left) / 2) * 2));
+            cap_h = std::max<int>(2, static_cast<int>(((rc.bottom - rc.top) / 2) * 2));
         }
         if (cap_w < 2 || cap_h < 2) {
             init_done.store(true);
