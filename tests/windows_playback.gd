@@ -976,7 +976,7 @@ func _check_screen_recorder(app: Control, media: Object) -> bool:
 	var runtime_dir: String = str(app.get("_runtime_dir"))
 	var decode_rc: int = int(media.run_hidden_sync(
 		runtime_dir.path_join("ffmpeg.exe"),
-		PackedStringArray(["-hide_banner", "-v", "error", "-i", recorded_path, "-f", "null", "-"]),
+		PackedStringArray(["-hide_banner", "-v", "error", "-i", recorded_path, "-c:v", "mpeg4", "-f", "null", "-"]),
 		runtime_dir,
 		10000
 	))
