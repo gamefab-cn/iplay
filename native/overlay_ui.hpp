@@ -678,16 +678,16 @@ private:
                         InvalidateRect(w, nullptr, FALSE);
                     }
                     if (nh != 0) {
-                        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                        SetCursor(LoadCursor(nullptr, IDC_HAND));
                     } else {
                         const DragMode hm = self->hit_test_handles(pt);
-                        LPCWSTR cur = IDC_CROSS;
+                        LPCTSTR cur = IDC_CROSS;
                         if (hm == DRAG_MOVE) cur = IDC_SIZEALL;
                         else if (hm == DRAG_NW || hm == DRAG_SE) cur = IDC_SIZENWSE;
                         else if (hm == DRAG_NE || hm == DRAG_SW) cur = IDC_SIZENESW;
                         else if (hm == DRAG_N || hm == DRAG_S) cur = IDC_SIZENS;
                         else if (hm == DRAG_W || hm == DRAG_E) cur = IDC_SIZEWE;
-                        SetCursor(LoadCursorW(nullptr, cur));
+                        SetCursor(LoadCursor(nullptr, cur));
                     }
                     return 0;
                 }
@@ -758,16 +758,16 @@ private:
                     GetCursorPos(&pt);
                     ScreenToClient(w, &pt);
                     if (self->hit_test_buttons(pt) != 0) {
-                        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                        SetCursor(LoadCursor(nullptr, IDC_HAND));
                     } else {
                         const DragMode hm = self->hit_test_handles(pt);
-                        LPCWSTR cur = IDC_CROSS;
+                        LPCTSTR cur = IDC_CROSS;
                         if (hm == DRAG_MOVE) cur = IDC_SIZEALL;
                         else if (hm == DRAG_NW || hm == DRAG_SE) cur = IDC_SIZENWSE;
                         else if (hm == DRAG_NE || hm == DRAG_SW) cur = IDC_SIZENESW;
                         else if (hm == DRAG_N || hm == DRAG_S) cur = IDC_SIZENS;
                         else if (hm == DRAG_W || hm == DRAG_E) cur = IDC_SIZEWE;
-                        SetCursor(LoadCursorW(nullptr, cur));
+                        SetCursor(LoadCursor(nullptr, cur));
                     }
                     return TRUE;
                 }
@@ -1174,7 +1174,7 @@ private:
                     self->hover_btn = nh;
                     self->render(w);
                 }
-                SetCursor(LoadCursorW(nullptr, nh != 0 ? IDC_HAND : IDC_ARROW));
+                SetCursor(LoadCursor(nullptr, nh != 0 ? IDC_HAND : IDC_ARROW));
                 return 0;
             }
             case WM_MOUSELEAVE:
@@ -1189,7 +1189,7 @@ private:
                     POINT pt{};
                     GetCursorPos(&pt);
                     ScreenToClient(w, &pt);
-                    SetCursor(LoadCursorW(nullptr, self->hit_test(pt) != 0 ? IDC_HAND : IDC_ARROW));
+                    SetCursor(LoadCursor(nullptr, self->hit_test(pt) != 0 ? IDC_HAND : IDC_ARROW));
                     return TRUE;
                 }
                 break;
