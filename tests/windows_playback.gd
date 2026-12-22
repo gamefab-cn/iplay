@@ -8,7 +8,7 @@ const ScreenRecorder = preload("res://screen_recorder.gd")
 
 
 func _ready() -> void:
-	get_window().size = Vector2i(1920, 1080)
+	get_window().size = Vector2i(1280, 720)
 	var app: Control = load("res://main.tscn").instantiate()
 	add_child(app)
 	var media: Object = app.get("_media")
@@ -159,11 +159,11 @@ func _check_display_scale(app: Control) -> bool:
 	if DisplayScale.clamp_client_position(Vector2i(-100, -100), small_usable, Vector2i(1264, 598), small_decor, small_offset) != Vector2i(8, 54):
 		return _fail_check("Client position clamping allowed off-screen placement.")
 
-	if DisplayScale.BASE_WINDOW_SIZE != Vector2i(1920, 1080):
-		return _fail_check("DisplayScale.BASE_WINDOW_SIZE should default to 1920x1080.")
+	if DisplayScale.BASE_WINDOW_SIZE != Vector2i(1280, 720):
+		return _fail_check("DisplayScale.BASE_WINDOW_SIZE should default to 1280x720.")
 	if DisplayScale.is_compact_width(0.0) or not DisplayScale.is_compact_width(600.0) \
 			or not DisplayScale.is_compact_width(1019.0) or DisplayScale.is_compact_width(1020.0) \
-			or DisplayScale.is_compact_width(1920.0):
+			or DisplayScale.is_compact_width(1280.0):
 		return _fail_check("DisplayScale.is_compact_width threshold check failed.")
 	if DisplayScale.available_dialog_size(Vector2(600, 350)) != Vector2i(576, 294) \
 			or DisplayScale.available_dialog_size(Vector2.ZERO) != Vector2i(760, 480):
