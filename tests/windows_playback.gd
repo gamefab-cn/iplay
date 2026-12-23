@@ -1003,18 +1003,36 @@ func _check_ffmpeg_toolbox(app: Control) -> bool:
 	if toolbox_btn.disabled:
 		return _fail_check("Toolbox button should be enabled.")
 
-	# 2. Context menu exposes CTX_TOOLBOX and opens ToolboxDialog cleanly.
+	# 2. Context menu exposes CTX_TOOLBOX and first open must be instant (non-blocking, <250ms).
 	app.call("_rebuild_context_menu")
 	var ctx_menu: PopupMenu = app.get("_context_menu")
 	var tb_ctx_idx: int = ctx_menu.get_item_index(int(app.CTX_TOOLBOX))
 	if tb_ctx_idx == -1 or ctx_menu.is_item_disabled(tb_ctx_idx):
 		return _fail_check("Context menu missing enabled CTX_TOOLBOX item.")
+	var open_t0: int = Time.get_ticks_msec()
 	if not bool(app.call("_open_toolbox_dialog")):
 		return _fail_check("Failed to open ToolboxDialog.")
+	var open_ms: int = Time.get_ticks_msec() - open_t0
 	var tb_dlg: AcceptDialog = app.get("_toolbox_dialog")
 	if tb_dlg == null or not tb_dlg.visible:
 		return _fail_check("ToolboxDialog did not become visible.")
+	if open_ms > 250:
+		tb_dlg.hide()
+		return _fail_check("First ToolboxDialog open blocked UI thread for %dms (>250ms)." % open_ms)
+	# Verify async background probe populates auto-imported current media metadata.
+	var async_probed := false
+	for _attempt in range(80):
+		var dlg_files: Array = tb_dlg.get("_files")
+		if not dlg_files.is_empty():
+			var first_f: Dictionary = dlg_files[0]
+			if not bool(first_f.get("probing", true)) and int(first_f.get("width", 0)) == 640:
+				async_probed = true
+				break
+		await get_tree().create_timer(0.05).timeout
 	tb_dlg.hide()
+	if not async_probed:
+		return _fail_check("ToolboxDialog async file probing did not complete within 4s.")
+	_trace("toolbox_first_open_ms=%d" % open_ms)
 
 	# 3. Probe real media file (6s, 640x360, video + audio, non-ASCII Chinese filename).
 	var args := OS.get_cmdline_user_args()

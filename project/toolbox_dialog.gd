@@ -142,6 +142,10 @@ func setup(toolbox: FfmpegToolbox, get_media_cb: Callable, get_time_cb: Callable
 			_toolbox.job_progress.connect(_on_job_progress)
 		if not _toolbox.batch_finished.is_connected(_on_batch_finished):
 			_toolbox.batch_finished.connect(_on_batch_finished)
+		if not _toolbox.file_probed.is_connected(_on_file_probed):
+			_toolbox.file_probed.connect(_on_file_probed)
+		if not _toolbox.encoder_resolved.is_connected(_on_encoder_resolved):
+			_toolbox.encoder_resolved.connect(_on_encoder_resolved)
 
 
 func open_dialog(available: Vector2i, private_mode: bool, saved_output_dir: String = "") -> void:
@@ -160,6 +164,9 @@ func open_dialog(available: Vector2i, private_mode: bool, saved_output_dir: Stri
 		target = target.min(available).max(Vector2i(520, 440))
 	size = target
 	popup_centered(target)
+	# Warm up default hardware encoder in background thread so first conversion starts faster without blocking UI.
+	if _toolbox != null and _toolbox.resolve_encoder_cached("h264", "high").is_empty():
+		_toolbox.resolve_encoder_async("h264", "high")
 
 
 func add_input_files(paths: PackedStringArray) -> void:
@@ -168,22 +175,50 @@ func add_input_files(paths: PackedStringArray) -> void:
 	var existing: Dictionary = {}
 	for entry in _files:
 		existing[str(entry.get("path", ""))] = true
+	var added_paths := PackedStringArray()
 	for raw_path in paths:
 		var p: String = str(raw_path).strip_edges()
 		if p.is_empty() or not FileAccess.file_exists(p) or existing.has(p):
 			continue
 		existing[p] = true
-		var info: Dictionary = _toolbox.probe_file(p)
 		_files.append({
 			"path": p,
-			"duration": float(info.get("duration", 0.0)),
-			"width": int(info.get("width", 0)),
-			"height": int(info.get("height", 0)),
-			"has_video": bool(info.get("has_video", false)),
-			"has_audio": bool(info.get("has_audio", false)),
+			"duration": 0.0,
+			"width": 0,
+			"height": 0,
+			"has_video": false,
+			"has_audio": true,
+			"probing": true,
 		})
+		added_paths.append(p)
 	_refresh_queue_ui()
 	_refresh_command_preview()
+	for p in added_paths:
+		_toolbox.probe_file_async(p)
+
+
+func _on_file_probed(path: String, info: Dictionary) -> void:
+	var updated := false
+	for idx in range(_files.size()):
+		var entry: Dictionary = _files[idx]
+		if str(entry.get("path", "")) == path:
+			entry["duration"] = float(info.get("duration", 0.0))
+			entry["width"] = int(info.get("width", 0))
+			entry["height"] = int(info.get("height", 0))
+			entry["has_video"] = bool(info.get("has_video", false))
+			entry["has_audio"] = bool(info.get("has_audio", false))
+			entry["probing"] = false
+			updated = true
+	if updated:
+		var sel: PackedInt32Array = _queue_list.get_selected_items()
+		var keep_sel: int = int(sel[0]) if not sel.is_empty() else -1
+		_refresh_queue_ui(keep_sel)
+		_refresh_command_preview()
+
+
+func _on_encoder_resolved(_codec_pref: String, _quality: String, _encoder: String) -> void:
+	if _preview_box != null and _preview_box.visible:
+		_refresh_command_preview()
 
 
 func get_active_config() -> Dictionary:
@@ -920,15 +955,20 @@ func _refresh_queue_ui(select_idx: int = -1) -> void:
 	for idx in range(_files.size()):
 		var d: Dictionary = _files[idx]
 		var p: String = str(d.get("path", ""))
-		var dur: float = float(d.get("duration", 0.0))
-		var w: int = int(d.get("width", 0))
-		var h: int = int(d.get("height", 0))
-		var meta_parts := PackedStringArray()
-		if dur > 0.0:
-			meta_parts.append(FfmpegToolbox.format_timecode(dur))
-		if w > 0 and h > 0:
-			meta_parts.append("%dx%d" % [w, h])
-		var suffix: String = ("  [%s]" % " · ".join(meta_parts)) if not meta_parts.is_empty() else ""
+		var suffix := ""
+		if bool(d.get("probing", false)):
+			suffix = "  [读取信息中…]"
+		else:
+			var dur: float = float(d.get("duration", 0.0))
+			var w: int = int(d.get("width", 0))
+			var h: int = int(d.get("height", 0))
+			var meta_parts := PackedStringArray()
+			if dur > 0.0:
+				meta_parts.append(FfmpegToolbox.format_timecode(dur))
+			if w > 0 and h > 0:
+				meta_parts.append("%dx%d" % [w, h])
+			if not meta_parts.is_empty():
+				suffix = "  [%s]" % " · ".join(meta_parts)
 		_queue_list.add_item("%d. %s%s" % [idx + 1, p.get_file(), suffix])
 		_queue_list.set_item_tooltip(idx, p)
 	_queue_count_lbl.text = "%d 个文件" % _files.size()
@@ -1000,12 +1040,18 @@ func _fill_current_time(target_edit: LineEdit) -> void:
 
 
 func _refresh_command_preview() -> void:
-	if _cmd_preview_edit == null or _toolbox == null:
+	if _cmd_preview_edit == null or _toolbox == null or _preview_box == null or not _preview_box.visible:
 		return
 	if _files.is_empty():
 		_cmd_preview_edit.text = "添加文件后自动预览将执行的 FFmpeg 命令…"
 		return
-	var plan: Dictionary = _toolbox.build_job_plan(_files, get_active_config(), false)
+	var cfg: Dictionary = get_active_config()
+	if FfmpegToolbox.needs_video_encoder(cfg):
+		var codec_pref: String = str(cfg.get("codec", "h264"))
+		var quality: String = str(cfg.get("quality", "high"))
+		if _toolbox.resolve_encoder_cached(codec_pref, quality).is_empty():
+			_toolbox.resolve_encoder_async(codec_pref, quality)
+	var plan: Dictionary = _toolbox.build_job_plan(_files, cfg, false)
 	var err: String = str(plan.get("error", ""))
 	if not err.is_empty():
 		_cmd_preview_edit.text = "参数提示：" + err

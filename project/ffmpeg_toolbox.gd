@@ -4,6 +4,8 @@ extends Node
 signal batch_started(total_jobs: int)
 signal job_progress(job_index: int, total_jobs: int, file_name: String, ratio: float, speed_text: String, eta_sec: float, log_text: String)
 signal batch_finished(success_count: int, fail_count: int, cancelled: bool, outputs: PackedStringArray, last_error: String)
+signal file_probed(path: String, info: Dictionary)
+signal encoder_resolved(codec_pref: String, quality: String, encoder: String)
 
 const MODE_CONVERT := "convert"
 const MODE_TRIM := "trim"
@@ -17,7 +19,9 @@ var _recorder: Object
 var _runtime_dir := ""
 
 var _running := false
+var _waiting_encoder_probe := false
 var _cancelled := false
+var _shutting_down := false
 var _jobs: Array = []
 var _job_index := -1
 var _success_count := 0
@@ -27,6 +31,10 @@ var _last_error := ""
 var _active_temp_files := PackedStringArray()
 var _poll_accum := 0.0
 var _job_start_msec := 0
+var _bg_tasks: Array[int] = []
+var _probing_encoders: Dictionary = {}
+var _pending_batch_files: Array = []
+var _pending_batch_cfg: Dictionary = {}
 
 
 func setup(recorder_ref: Object, runtime_dir: String) -> void:
@@ -49,6 +57,27 @@ func probe_file(file_path: String) -> Dictionary:
 		return {"duration": 0.0, "width": 0, "height": 0, "has_video": false, "has_audio": false}
 	var res: Variant = _task.probe_media(_ffmpeg_exe_path(), file_path, _runtime_dir)
 	return res if res is Dictionary else {"duration": 0.0, "width": 0, "height": 0, "has_video": false, "has_audio": false}
+
+
+func probe_file_async(file_path: String) -> void:
+	if _shutting_down or not is_available() or file_path.is_empty():
+		return
+	var task_ref: Object = _task
+	var exe: String = _ffmpeg_exe_path()
+	var work_dir: String = _runtime_dir
+	var tid: int = WorkerThreadPool.add_task(func() -> void:
+		var res: Variant = task_ref.probe_media(exe, file_path, work_dir)
+		var info: Dictionary = res if res is Dictionary else {"duration": 0.0, "width": 0, "height": 0, "has_video": false, "has_audio": false}
+		call_deferred("_on_probe_async_done", file_path, info)
+	)
+	_bg_tasks.append(tid)
+
+
+func _on_probe_async_done(file_path: String, info: Dictionary) -> void:
+	_reap_bg_tasks()
+	if _shutting_down:
+		return
+	file_probed.emit(file_path, info)
 
 
 static func parse_timecode(text: String) -> float:
@@ -165,6 +194,72 @@ func resolve_encoder(codec_pref: String, quality: String) -> String:
 	return "mpeg4"
 
 
+func resolve_encoder_cached(codec_pref: String, quality: String) -> String:
+	if _recorder != null and _recorder.has_method("get_cached_video_encoder"):
+		return str(_recorder.get_cached_video_encoder(codec_pref, quality))
+	return ""
+
+
+func resolve_encoder_async(codec_pref: String, quality: String) -> void:
+	if _shutting_down or _recorder == null or not _recorder.has_method("probe_video_encoder_sync"):
+		return
+	var cached: String = resolve_encoder_cached(codec_pref, quality)
+	if not cached.is_empty():
+		encoder_resolved.emit(codec_pref, quality, cached)
+		return
+	var key: String = "%s:%s" % [codec_pref, quality]
+	if _probing_encoders.has(key):
+		return
+	_probing_encoders[key] = true
+	var rec_ref: Object = _recorder
+	var tid: int = WorkerThreadPool.add_task(func() -> void:
+		var enc: String = str(rec_ref.probe_video_encoder_sync(codec_pref, quality))
+		call_deferred("_on_encoder_async_done", codec_pref, quality, enc)
+	)
+	_bg_tasks.append(tid)
+
+
+func _on_encoder_async_done(codec_pref: String, quality: String, enc: String) -> void:
+	_reap_bg_tasks()
+	var key: String = "%s:%s" % [codec_pref, quality]
+	_probing_encoders.erase(key)
+	if _shutting_down:
+		return
+	if _recorder != null and _recorder.has_method("cache_video_encoder"):
+		_recorder.cache_video_encoder(codec_pref, quality, enc)
+	encoder_resolved.emit(codec_pref, quality, enc)
+	if _waiting_encoder_probe and not _cancelled:
+		var pending_codec: String = str(_pending_batch_cfg.get("codec", "h264"))
+		var pending_quality: String = str(_pending_batch_cfg.get("quality", "high"))
+		if pending_codec == codec_pref and pending_quality == quality:
+			_waiting_encoder_probe = false
+			var files_copy: Array = _pending_batch_files
+			var cfg_copy: Dictionary = _pending_batch_cfg
+			_pending_batch_files = []
+			_pending_batch_cfg = {}
+			_finalize_and_launch_batch(files_copy, cfg_copy)
+
+
+static func needs_video_encoder(cfg: Dictionary) -> bool:
+	var mode: String = str(cfg.get("mode", MODE_CONVERT))
+	if mode == MODE_CONVERT:
+		return not bool(cfg.get("remux_only", false))
+	if mode == MODE_TRIM:
+		return bool(cfg.get("trim_accurate", false))
+	if mode == MODE_CONCAT:
+		return bool(cfg.get("concat_reencode", false))
+	return false
+
+
+func _resolve_encoder_for_plan(codec_pref: String, quality: String, allow_probe: bool) -> String:
+	var cached: String = resolve_encoder_cached(codec_pref, quality)
+	if not cached.is_empty():
+		return cached
+	if not allow_probe:
+		return "<自动探测:%s>" % codec_pref
+	return resolve_encoder(codec_pref, quality)
+
+
 func build_job_plan(files: Array, cfg: Dictionary, include_progress_flags: bool = true) -> Dictionary:
 	if files.is_empty():
 		return {"error": "请先添加至少一个音视频文件。", "jobs": []}
@@ -183,7 +278,7 @@ func build_job_plan(files: Array, cfg: Dictionary, include_progress_flags: bool 
 		var first_path: String = str(first_item.get("path", ""))
 		var out_dir: String = first_path.get_base_dir() if use_source_dir else custom_out_dir
 		var stem: String = first_path.get_file().get_basename()
-		var out_path: String = unique_output_path(out_dir, stem, "_merged", "mp4")
+		var out_path: String = unique_output_path(out_dir, stem, "_merged", "mp4", reserved)
 		var total_dur := 0.0
 		var all_have_audio := true
 		for entry in files:
@@ -226,7 +321,7 @@ func build_job_plan(files: Array, cfg: Dictionary, include_progress_flags: bool 
 				filter_parts.append("%sconcat=n=%d:v=1:a=1[outv][outa]" % [concat_inputs, files.size()])
 			else:
 				filter_parts.append("%sconcat=n=%d:v=1:a=0[outv]" % [concat_inputs, files.size()])
-			var enc: String = resolve_encoder(str(cfg.get("codec", "h264")), str(cfg.get("quality", "high")))
+			var enc: String = _resolve_encoder_for_plan(str(cfg.get("codec", "h264")), str(cfg.get("quality", "high")), include_progress_flags)
 			args.append_array(PackedStringArray(["-filter_complex", ";".join(filter_parts), "-map", "[outv]"]))
 			if all_have_audio:
 				args.append_array(PackedStringArray(["-map", "[outa]"]))
@@ -298,7 +393,7 @@ func build_job_plan(files: Array, cfg: Dictionary, include_progress_flags: bool 
 				if fps_val > 0:
 					args.append_array(PackedStringArray(["-r", str(fps_val)]))
 				if cached_enc.is_empty():
-					cached_enc = resolve_encoder(str(cfg.get("codec", "h264")), str(cfg.get("quality", "high")))
+					cached_enc = _resolve_encoder_for_plan(str(cfg.get("codec", "h264")), str(cfg.get("quality", "high")), include_progress_flags)
 				args.append_array(_encoder_args(cached_enc, str(cfg.get("quality", "high"))))
 				var audio_mode: String = str(cfg.get("audio_mode", "copy"))
 				if audio_mode == "mute":
@@ -343,7 +438,7 @@ func build_job_plan(files: Array, cfg: Dictionary, include_progress_flags: bool 
 					args.append_array(PackedStringArray(["-t", "%.3f" % (end_sec - start_sec)]))
 				args.append_array(PackedStringArray(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]))
 				if cached_enc.is_empty():
-					cached_enc = resolve_encoder(str(cfg.get("codec", "h264")), str(cfg.get("quality", "high")))
+					cached_enc = _resolve_encoder_for_plan(str(cfg.get("codec", "h264")), str(cfg.get("quality", "high")), include_progress_flags)
 				args.append_array(_encoder_args(cached_enc, str(cfg.get("quality", "high"))))
 				args.append_array(PackedStringArray(["-c:a", "aac", "-b:a", "192k"]))
 			args.append_array(extra_tokens)
@@ -465,15 +560,16 @@ func start_batch(files: Array, cfg: Dictionary) -> String:
 		return "已有工具箱任务正在运行。"
 	if not is_available():
 		return "未找到内置 FFmpeg 或任务执行组件。"
-	var plan: Dictionary = build_job_plan(files, cfg, true)
-	var err: String = str(plan.get("error", ""))
+	# Validate job parameters immediately without blocking on hardware encoder probing.
+	var dry_plan: Dictionary = build_job_plan(files, cfg, false)
+	var err: String = str(dry_plan.get("error", ""))
 	if not err.is_empty():
 		return err
-	var planned_jobs: Array = plan.get("jobs", [])
-	if planned_jobs.is_empty():
+	var dry_jobs: Array = dry_plan.get("jobs", [])
+	if dry_jobs.is_empty():
 		return "没有可执行的文件任务。"
 
-	_jobs = planned_jobs
+	_jobs = []
 	_job_index = -1
 	_success_count = 0
 	_fail_count = 0
@@ -482,17 +578,48 @@ func start_batch(files: Array, cfg: Dictionary) -> String:
 	_active_temp_files = PackedStringArray()
 	_cancelled = false
 	_running = true
+	_waiting_encoder_probe = false
 	_poll_accum = 0.0
 	OS.low_processor_usage_mode = false
-	batch_started.emit(_jobs.size())
-	_launch_next_job()
+	batch_started.emit(dry_jobs.size())
+
+	if needs_video_encoder(cfg):
+		var codec_pref: String = str(cfg.get("codec", "h264"))
+		var quality: String = str(cfg.get("quality", "high"))
+		if resolve_encoder_cached(codec_pref, quality).is_empty() and _recorder != null and _recorder.has_method("probe_video_encoder_sync"):
+			_waiting_encoder_probe = true
+			_pending_batch_files = files.duplicate(true)
+			_pending_batch_cfg = cfg.duplicate(true)
+			job_progress.emit(0, dry_jobs.size(), "正在探测可用硬件编码器…", 0.0, "", -1.0, "")
+			resolve_encoder_async(codec_pref, quality)
+			return ""
+
+	_finalize_and_launch_batch(files, cfg)
 	return ""
+
+
+func _finalize_and_launch_batch(files: Array, cfg: Dictionary) -> void:
+	if _cancelled or _shutting_down:
+		return
+	var plan: Dictionary = build_job_plan(files, cfg, true)
+	var err: String = str(plan.get("error", ""))
+	var planned_jobs: Array = plan.get("jobs", [])
+	if not err.is_empty() or planned_jobs.is_empty():
+		_running = false
+		batch_finished.emit(0, 1, false, PackedStringArray(), err if not err.is_empty() else "没有可执行的文件任务。")
+		return
+	_jobs = planned_jobs
+	_job_index = -1
+	_launch_next_job()
 
 
 func cancel_batch() -> void:
 	if not _running:
 		return
 	_cancelled = true
+	_waiting_encoder_probe = false
+	_pending_batch_files = []
+	_pending_batch_cfg = {}
 	if _task != null:
 		_task.cancel()
 	# Remove partial output file of the cancelled active job.
@@ -508,14 +635,26 @@ func cancel_batch() -> void:
 
 
 func shutdown() -> void:
+	_shutting_down = true
 	if _running:
 		cancel_batch()
 	elif _task != null:
 		_task.cancel()
+	_reap_bg_tasks()
+
+
+func _reap_bg_tasks() -> void:
+	var remaining: Array[int] = []
+	for tid in _bg_tasks:
+		if WorkerThreadPool.is_task_completed(tid):
+			WorkerThreadPool.wait_for_task_completion(tid)
+		else:
+			remaining.append(tid)
+	_bg_tasks = remaining
 
 
 func _process(delta: float) -> void:
-	if not _running or _task == null:
+	if not _running or _waiting_encoder_probe or _task == null or _job_index < 0 or _job_index >= _jobs.size():
 		return
 	_poll_accum += delta
 	if _poll_accum < 0.08:

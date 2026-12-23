@@ -320,11 +320,22 @@ func reveal_file_in_explorer(path: String) -> bool:
 	return bool(_native.reveal_file_in_explorer(path))
 
 
-func resolve_video_encoder(codec_pref: String, quality: String = "high") -> String:
+func get_cached_video_encoder(codec_pref: String, quality: String = "high") -> String:
 	var codec_key: String = codec_pref if ENCODER_PREFS.has(codec_pref) else "h264"
 	var cache_key: String = "%s:%s" % [codec_key, quality]
-	if _encoder_cache.has(cache_key):
-		return str(_encoder_cache[cache_key])
+	return str(_encoder_cache.get(cache_key, ""))
+
+
+func cache_video_encoder(codec_pref: String, quality: String, encoder: String) -> void:
+	if encoder.is_empty():
+		return
+	var codec_key: String = codec_pref if ENCODER_PREFS.has(codec_pref) else "h264"
+	var cache_key: String = "%s:%s" % [codec_key, quality]
+	_encoder_cache[cache_key] = encoder
+
+
+func probe_video_encoder_sync(codec_pref: String, quality: String = "high") -> String:
+	var codec_key: String = codec_pref if ENCODER_PREFS.has(codec_pref) else "h264"
 	var ffmpeg_exe: String = _ffmpeg_exe_path()
 	if _media == null or not FileAccess.file_exists(ffmpeg_exe):
 		return "mpeg4"
@@ -340,10 +351,17 @@ func resolve_video_encoder(codec_pref: String, quality: String = "high") -> Stri
 		args.append_array(PackedStringArray(["-f", "null", "-"]))
 		var rc: int = int(_media.run_hidden_sync(ffmpeg_exe, args, _runtime_dir, 4000))
 		if rc == 0:
-			_encoder_cache[cache_key] = enc
 			return enc
-	_encoder_cache[cache_key] = "mpeg4"
 	return "mpeg4"
+
+
+func resolve_video_encoder(codec_pref: String, quality: String = "high") -> String:
+	var cached: String = get_cached_video_encoder(codec_pref, quality)
+	if not cached.is_empty():
+		return cached
+	var resolved: String = probe_video_encoder_sync(codec_pref, quality)
+	cache_video_encoder(codec_pref, quality, resolved)
+	return resolved
 
 
 func start_recording(cfg: Dictionary, region_rect: Rect2i = Rect2i(), target_hwnd: int = 0, local_region_rect: Rect2i = Rect2i()) -> String:
