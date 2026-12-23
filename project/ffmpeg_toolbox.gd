@@ -44,6 +44,10 @@ func setup(recorder_ref: Object, runtime_dir: String) -> void:
 		_task = ClassDB.instantiate(&"IplayFfmpegTask")
 
 
+func get_runtime_dir() -> String:
+	return _runtime_dir
+
+
 func is_available() -> bool:
 	return _task != null and FileAccess.file_exists(_ffmpeg_exe_path())
 

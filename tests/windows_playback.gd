@@ -1019,20 +1019,60 @@ func _check_ffmpeg_toolbox(app: Control) -> bool:
 	if open_ms > 250:
 		tb_dlg.hide()
 		return _fail_check("First ToolboxDialog open blocked UI thread for %dms (>250ms)." % open_ms)
-	# Verify async background probe populates auto-imported current media metadata.
+	# Verify async background probe AND deferred live video preview frame render.
 	var async_probed := false
-	for _attempt in range(80):
+	var pv_rect: TextureRect = tb_dlg.get("_pv_rect")
+	var preview_rendered := false
+	for _attempt in range(100):
 		var dlg_files: Array = tb_dlg.get("_files")
 		if not dlg_files.is_empty():
 			var first_f: Dictionary = dlg_files[0]
 			if not bool(first_f.get("probing", true)) and int(first_f.get("width", 0)) == 640:
 				async_probed = true
-				break
+		if pv_rect != null and pv_rect.texture != null and pv_rect.texture.get_width() > pv_rect.texture.get_height():
+			preview_rendered = true
+		if async_probed and preview_rendered:
+			break
 		await get_tree().create_timer(0.05).timeout
-	tb_dlg.hide()
 	if not async_probed:
-		return _fail_check("ToolboxDialog async file probing did not complete within 4s.")
-	_trace("toolbox_first_open_ms=%d" % open_ms)
+		tb_dlg.hide()
+		return _fail_check("ToolboxDialog async file probing did not complete within 5s.")
+	if not preview_rendered:
+		tb_dlg.hide()
+		return _fail_check("ToolboxDialog live video preview did not render a frame.")
+
+	# Verify live transform preview (cw90 swaps landscape preview texture to portrait).
+	var tb_tabs: TabContainer = tb_dlg.get("_tabs")
+	var xform_opt: OptionButton = tb_dlg.get("_conv_transform_opt")
+	tb_tabs.current_tab = 0
+	xform_opt.select(1) # cw90
+	tb_dlg.call("_reapply_preview_transform")
+	if pv_rect.texture == null or pv_rect.texture.get_width() >= pv_rect.texture.get_height():
+		tb_dlg.hide()
+		return _fail_check("ToolboxDialog cw90 transform preview did not rotate preview frame.")
+	xform_opt.select(0) # none
+	tb_dlg.call("_reapply_preview_transform")
+
+	# Verify Trim tab range bar & bidirectional start/end time sync.
+	tb_tabs.current_tab = 1
+	var trim_bar: Control = tb_dlg.get("_trim_bar")
+	if trim_bar == null or not bool(trim_bar.get("show_range")):
+		tb_dlg.hide()
+		return _fail_check("TrimRangeBar did not enable range handles on Trim tab.")
+	tb_dlg.call("_on_trim_bar_range_changed", 1.0, 3.5, "start")
+	var trim_start_edit: LineEdit = tb_dlg.get("_trim_start_edit")
+	var trim_end_edit: LineEdit = tb_dlg.get("_trim_end_edit")
+	if trim_start_edit.text != "00:00:01" or trim_end_edit.text != "00:00:03.5":
+		tb_dlg.hide()
+		return _fail_check("TrimRangeBar range change did not sync start/end LineEdits: %s / %s" % [
+			trim_start_edit.text, trim_end_edit.text
+		])
+	tb_dlg.call("_on_preview_loop_toggled", true)
+	await get_tree().create_timer(0.15).timeout
+	tb_dlg.hide()
+	if bool(tb_dlg.call("is_preview_active")):
+		return _fail_check("ToolboxDialog did not pause live preview when hidden.")
+	_trace("toolbox_first_open_ms=%d preview_ok" % open_ms)
 
 	# 3. Probe real media file (6s, 640x360, video + audio, non-ASCII Chinese filename).
 	var args := OS.get_cmdline_user_args()

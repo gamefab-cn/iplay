@@ -7,6 +7,7 @@ signal output_dir_changed(dir_path: String)
 
 const UiTheme = preload("res://ui_theme.gd")
 const FfmpegToolbox = preload("res://ffmpeg_toolbox.gd")
+const TrimRangeBar = preload("res://trim_range_bar.gd")
 
 const PLAYABLE_EXTENSIONS := ["mp4", "mkv", "mov", "ts", "webm", "avi", "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus"]
 
@@ -18,6 +19,33 @@ var _private_mode := false
 var _files: Array = [] # Array of Dictionary: {path, duration, width, height, has_video, has_audio}
 var _last_outputs := PackedStringArray()
 var _custom_output_dir := ""
+
+# Video edit & trim preview widgets / engine
+var _preview_media: Object
+var _preview_texture: ImageTexture
+var _preview_raw_image: Image
+var _preview_path := ""
+var _preview_duration := 0.0
+var _preview_pos := 0.0
+var _preview_playing := false
+var _preview_loop_clip := false
+var _preview_needs_frame := false
+var _preview_poll_accum := 0.0
+var _last_preview_seek_msec := 0
+var _pending_preview_seek := -1.0
+var _syncing_range_edits := false
+
+var _pv_badge_lbl: Label
+var _pv_rect: TextureRect
+var _pv_empty_lbl: Label
+var _trim_bar: TrimRangeBar
+var _pv_play_btn: Button
+var _pv_step_back_btn: Button
+var _pv_step_fwd_btn: Button
+var _pv_mark_in_btn: Button
+var _pv_mark_out_btn: Button
+var _pv_loop_btn: Button
+var _pv_time_lbl: Label
 
 # Queue widgets
 var _queue_count_lbl: Label
@@ -102,7 +130,8 @@ func _ready() -> void:
 	title = "FFmpeg 影音工具箱"
 	ok_button_text = "关闭"
 	exclusive = false
-	min_size = Vector2i(620, 560)
+	min_size = Vector2i(720, 560)
+	visibility_changed.connect(_on_dialog_visibility_changed)
 
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -123,7 +152,13 @@ func _ready() -> void:
 	root.add_theme_constant_override("separation", 10)
 	pad.add_child(root)
 
-	_build_queue_section(root)
+	var top_split := HBoxContainer.new()
+	top_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_split.add_theme_constant_override("separation", 10)
+	_build_preview_section(top_split)
+	_build_queue_section(top_split)
+	root.add_child(top_split)
+
 	_build_tabs_section(root)
 	_build_output_and_preview_section(root)
 	_build_progress_and_actions_section(root)
@@ -148,6 +183,20 @@ func setup(toolbox: FfmpegToolbox, get_media_cb: Callable, get_time_cb: Callable
 			_toolbox.encoder_resolved.connect(_on_encoder_resolved)
 
 
+func is_preview_active() -> bool:
+	return visible and _preview_media != null and (_preview_playing or _preview_needs_frame)
+
+
+func shutdown() -> void:
+	_preview_playing = false
+	_preview_loop_clip = false
+	_preview_needs_frame = false
+	_preview_path = ""
+	if _preview_media != null:
+		_preview_media.shutdown()
+		_preview_media = null
+
+
 func open_dialog(available: Vector2i, private_mode: bool, saved_output_dir: String = "") -> void:
 	_private_mode = private_mode
 	if not private_mode and not saved_output_dir.is_empty() and _custom_output_dir.is_empty():
@@ -159,11 +208,13 @@ func open_dialog(available: Vector2i, private_mode: bool, saved_output_dir: Stri
 	_sync_all_control_states()
 
 	content_scale_factor = 1.0
-	var target := Vector2i(740, 650)
+	var target := Vector2i(900, 670)
 	if available.x > 0 and available.y > 0:
-		target = target.min(available).max(Vector2i(520, 440))
+		target = target.min(available).max(Vector2i(560, 440))
 	size = target
 	popup_centered(target)
+	# Defer preview initialization until after popup so opening remains instantaneous.
+	call_deferred("_sync_preview_for_selected_file")
 	# Warm up default hardware encoder in background thread so first conversion starts faster without blocking UI.
 	if _toolbox != null and _toolbox.resolve_encoder_cached("h264", "high").is_empty():
 		_toolbox.resolve_encoder_async("h264", "high")
@@ -193,6 +244,8 @@ func add_input_files(paths: PackedStringArray) -> void:
 		added_paths.append(p)
 	_refresh_queue_ui()
 	_refresh_command_preview()
+	if visible and not added_paths.is_empty():
+		call_deferred("_sync_preview_for_selected_file")
 	for p in added_paths:
 		_toolbox.probe_file_async(p)
 
@@ -214,6 +267,11 @@ func _on_file_probed(path: String, info: Dictionary) -> void:
 		var keep_sel: int = int(sel[0]) if not sel.is_empty() else -1
 		_refresh_queue_ui(keep_sel)
 		_refresh_command_preview()
+		if path == _preview_path and _preview_duration <= 0.0:
+			var d: float = float(info.get("duration", 0.0))
+			if d > 0.0:
+				_preview_duration = d
+				_sync_trim_bar_from_edits()
 
 
 func _on_encoder_resolved(_codec_pref: String, _quality: String, _encoder: String) -> void:
@@ -282,8 +340,113 @@ func get_active_config() -> Dictionary:
 	return cfg
 
 
-func _build_queue_section(parent: VBoxContainer) -> void:
+func _build_preview_section(parent: HBoxContainer) -> void:
 	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.size_flags_stretch_ratio = 1.18
+	card.add_theme_stylebox_override("panel", UiTheme.flat(UiTheme.BG_WELL, 10, UiTheme.BORDER, 1, 10.0, 8.0, 10.0, 8.0))
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	card.add_child(box)
+
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 8)
+	var title_lbl := Label.new()
+	title_lbl.text = "视频预览"
+	title_lbl.theme_type_variation = &"SectionTitle"
+	head.add_child(title_lbl)
+
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(spacer)
+
+	_pv_badge_lbl = Label.new()
+	_pv_badge_lbl.text = "未选择视频"
+	_pv_badge_lbl.theme_type_variation = &"MutedHint"
+	_pv_badge_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	head.add_child(_pv_badge_lbl)
+	box.add_child(head)
+
+	var stage := PanelContainer.new()
+	stage.custom_minimum_size = Vector2(0, 184)
+	stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stage.add_theme_stylebox_override("panel", UiTheme.flat(UiTheme.BG_STAGE, 8, UiTheme.BORDER, 1, 0.0, 0.0, 0.0, 0.0))
+
+	_pv_rect = TextureRect.new()
+	_pv_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_pv_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_pv_rect.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_pv_rect.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stage.add_child(_pv_rect)
+
+	_pv_empty_lbl = Label.new()
+	_pv_empty_lbl.text = "添加视频后可在此实时预览画面、拖拽剪辑区间"
+	_pv_empty_lbl.theme_type_variation = &"MutedHint"
+	_pv_empty_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_pv_empty_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_pv_empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	stage.add_child(_pv_empty_lbl)
+	box.add_child(stage)
+
+	_trim_bar = TrimRangeBar.new()
+	_trim_bar.seek_requested.connect(_on_trim_bar_seek)
+	_trim_bar.range_changed.connect(_on_trim_bar_range_changed)
+	box.add_child(_trim_bar)
+
+	var ctrl_row := HBoxContainer.new()
+	ctrl_row.add_theme_constant_override("separation", 4)
+
+	_pv_play_btn = _make_small_btn("播放")
+	_pv_play_btn.custom_minimum_size = Vector2(52, 26)
+	_pv_play_btn.pressed.connect(_on_preview_play_pressed)
+	ctrl_row.add_child(_pv_play_btn)
+
+	_pv_step_back_btn = _make_small_btn("◀")
+	_pv_step_back_btn.tooltip_text = "后退一帧"
+	_pv_step_back_btn.custom_minimum_size = Vector2(28, 26)
+	_pv_step_back_btn.pressed.connect(func() -> void: _step_preview_frame(false))
+	ctrl_row.add_child(_pv_step_back_btn)
+
+	_pv_step_fwd_btn = _make_small_btn("▶")
+	_pv_step_fwd_btn.tooltip_text = "前进一帧"
+	_pv_step_fwd_btn.custom_minimum_size = Vector2(28, 26)
+	_pv_step_fwd_btn.pressed.connect(func() -> void: _step_preview_frame(true))
+	ctrl_row.add_child(_pv_step_fwd_btn)
+
+	_pv_mark_in_btn = _make_small_btn("设起点 [")
+	_pv_mark_in_btn.tooltip_text = "将预览当前时间设为剪辑起点"
+	_pv_mark_in_btn.pressed.connect(_on_preview_mark_in)
+	ctrl_row.add_child(_pv_mark_in_btn)
+
+	_pv_mark_out_btn = _make_small_btn("设终点 ]")
+	_pv_mark_out_btn.tooltip_text = "将预览当前时间设为剪辑终点"
+	_pv_mark_out_btn.pressed.connect(_on_preview_mark_out)
+	ctrl_row.add_child(_pv_mark_out_btn)
+
+	_pv_loop_btn = _make_small_btn("预览片段")
+	_pv_loop_btn.toggle_mode = true
+	_pv_loop_btn.tooltip_text = "在所选起止时间区间内循环试看剪辑效果"
+	_pv_loop_btn.toggled.connect(_on_preview_loop_toggled)
+	ctrl_row.add_child(_pv_loop_btn)
+
+	var c_spacer := Control.new()
+	c_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ctrl_row.add_child(c_spacer)
+
+	_pv_time_lbl = Label.new()
+	_pv_time_lbl.text = "00:00 / 00:00"
+	_pv_time_lbl.theme_type_variation = &"Timecode"
+	ctrl_row.add_child(_pv_time_lbl)
+	box.add_child(ctrl_row)
+
+	parent.add_child(card)
+
+
+func _build_queue_section(parent: HBoxContainer) -> void:
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.size_flags_stretch_ratio = 0.88
 	card.add_theme_stylebox_override("panel", UiTheme.flat(UiTheme.BG_WELL, 10, UiTheme.BORDER, 1, 10.0, 8.0, 10.0, 8.0))
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 6)
@@ -292,12 +455,12 @@ func _build_queue_section(parent: VBoxContainer) -> void:
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 6)
 	var title_lbl := Label.new()
-	title_lbl.text = "批处理文件队列"
+	title_lbl.text = "文件队列"
 	title_lbl.theme_type_variation = &"SectionTitle"
 	head.add_child(title_lbl)
 
 	_queue_count_lbl = Label.new()
-	_queue_count_lbl.text = "0 个文件"
+	_queue_count_lbl.text = "0 项"
 	_queue_count_lbl.theme_type_variation = &"CountBadge"
 	head.add_child(_queue_count_lbl)
 
@@ -312,32 +475,43 @@ func _build_queue_section(parent: VBoxContainer) -> void:
 	)
 	head.add_child(add_btn)
 
-	_add_current_btn = _make_small_btn("带入当前播放")
+	_add_current_btn = _make_small_btn("当前播放")
 	_add_current_btn.pressed.connect(_on_add_current_pressed)
 	head.add_child(_add_current_btn)
-
-	_move_up_btn = _make_small_btn("上移")
-	_move_up_btn.pressed.connect(func() -> void: _move_selected(-1))
-	head.add_child(_move_up_btn)
-
-	_move_down_btn = _make_small_btn("下移")
-	_move_down_btn.pressed.connect(func() -> void: _move_selected(1))
-	head.add_child(_move_down_btn)
-
-	_remove_btn = _make_small_btn("移除")
-	_remove_btn.pressed.connect(_on_remove_selected)
-	head.add_child(_remove_btn)
-
-	_clear_btn = _make_small_btn("清空")
-	_clear_btn.pressed.connect(_on_clear_queue)
-	head.add_child(_clear_btn)
 	box.add_child(head)
 
 	_queue_list = ItemList.new()
-	_queue_list.custom_minimum_size = Vector2(0, 96)
+	_queue_list.custom_minimum_size = Vector2(0, 184)
+	_queue_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_queue_list.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_queue_list.item_selected.connect(func(_idx: int) -> void: _sync_queue_buttons())
+	_queue_list.item_selected.connect(func(_idx: int) -> void:
+		_sync_queue_buttons()
+		_sync_preview_for_selected_file()
+	)
 	box.add_child(_queue_list)
+
+	var foot := HBoxContainer.new()
+	foot.add_theme_constant_override("separation", 6)
+	_move_up_btn = _make_small_btn("上移")
+	_move_up_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_move_up_btn.pressed.connect(func() -> void: _move_selected(-1))
+	foot.add_child(_move_up_btn)
+
+	_move_down_btn = _make_small_btn("下移")
+	_move_down_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_move_down_btn.pressed.connect(func() -> void: _move_selected(1))
+	foot.add_child(_move_down_btn)
+
+	_remove_btn = _make_small_btn("移除")
+	_remove_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_remove_btn.pressed.connect(_on_remove_selected)
+	foot.add_child(_remove_btn)
+
+	_clear_btn = _make_small_btn("清空")
+	_clear_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_clear_btn.pressed.connect(_on_clear_queue)
+	foot.add_child(_clear_btn)
+	box.add_child(foot)
 
 	parent.add_child(card)
 
@@ -354,6 +528,8 @@ func _build_tabs_section(parent: VBoxContainer) -> void:
 	_tabs.add_theme_color_override("font_hovered_color", UiTheme.TEXT_PRIMARY)
 	_tabs.tab_changed.connect(func(_tab: int) -> void:
 		_sync_all_control_states()
+		_sync_trim_bar_from_edits()
+		_reapply_preview_transform()
 		_refresh_command_preview()
 	)
 
@@ -385,6 +561,7 @@ func _build_tab_convert(tabs: TabContainer) -> void:
 	_conv_remux_chk.text = "无损转封装（仅换容器，不重编码，秒级完成）"
 	_conv_remux_chk.toggled.connect(func(_on: bool) -> void:
 		_sync_all_control_states()
+		_reapply_preview_transform()
 		_refresh_command_preview()
 	)
 	var remux_wrap := VBoxContainer.new()
@@ -442,7 +619,10 @@ func _build_tab_convert(tabs: TabContainer) -> void:
 		var idx: int = _conv_transform_opt.item_count
 		_conv_transform_opt.add_item(str(pair[0]), idx)
 		_conv_transform_opt.set_item_metadata(idx, str(pair[1]))
-	_conv_transform_opt.item_selected.connect(func(_i: int) -> void: _refresh_command_preview())
+	_conv_transform_opt.item_selected.connect(func(_i: int) -> void:
+		_reapply_preview_transform()
+		_refresh_command_preview()
+	)
 	row2.add_child(_wrap_field("画面变换", _conv_transform_opt))
 
 	_conv_audio_opt = OptionButton.new()
@@ -472,10 +652,10 @@ func _build_tab_trim(tabs: TabContainer) -> void:
 	_trim_start_edit.text = "00:00:00"
 	_trim_start_edit.placeholder_text = "00:00:00 或秒数"
 	_trim_start_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_trim_start_edit.text_changed.connect(func(_t: String) -> void: _refresh_command_preview())
+	_trim_start_edit.text_changed.connect(func(_t: String) -> void: _on_range_edit_changed(true))
 	start_pair.add_child(_trim_start_edit)
-	var start_now_btn := _make_small_btn("当前时间")
-	start_now_btn.pressed.connect(func() -> void: _fill_current_time(_trim_start_edit))
+	var start_now_btn := _make_small_btn("主播放时间")
+	start_now_btn.pressed.connect(func() -> void: _fill_current_time(_trim_start_edit, true))
 	start_pair.add_child(start_now_btn)
 	time_row.add_child(_wrap_field("开始时间", start_pair))
 
@@ -484,10 +664,10 @@ func _build_tab_trim(tabs: TabContainer) -> void:
 	_trim_end_edit = LineEdit.new()
 	_trim_end_edit.placeholder_text = "留空则裁至结尾"
 	_trim_end_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_trim_end_edit.text_changed.connect(func(_t: String) -> void: _refresh_command_preview())
+	_trim_end_edit.text_changed.connect(func(_t: String) -> void: _on_range_edit_changed(false))
 	end_pair.add_child(_trim_end_edit)
-	var end_now_btn := _make_small_btn("当前时间")
-	end_now_btn.pressed.connect(func() -> void: _fill_current_time(_trim_end_edit))
+	var end_now_btn := _make_small_btn("主播放时间")
+	end_now_btn.pressed.connect(func() -> void: _fill_current_time(_trim_end_edit, false))
 	end_pair.add_child(end_now_btn)
 	time_row.add_child(_wrap_field("结束时间", end_pair))
 	page.add_child(time_row)
@@ -499,7 +679,7 @@ func _build_tab_trim(tabs: TabContainer) -> void:
 	page.add_child(_wrap_field("裁剪精度", _trim_mode_opt))
 
 	var hint := Label.new()
-	hint.text = "提示：点击「当前时间」可直接抓取主播放器当前进度；批处理多文件时会统一截取相同起止时间。"
+	hint.text = "提示：可直接拖动上方预览条两侧蓝色滑块或点击「设起点 [ / 设终点 ]」可视化定位，再点「预览片段」循环试看剪辑区间。"
 	hint.theme_type_variation = &"MutedHint"
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	page.add_child(hint)
@@ -573,7 +753,7 @@ func _build_tab_concat(tabs: TabContainer) -> void:
 	page.add_child(_wrap_field("合并方式", _concat_mode_opt))
 
 	var hint := Label.new()
-	hint.text = "提示：请先在上方「批处理文件队列」中添加至少 2 个视频，并通过「上移 / 下移」排好先后顺序，系统将按顺序拼合成单个 MP4 文件。"
+	hint.text = "提示：请先在上方「文件队列」中添加至少 2 个视频，并通过「上移 / 下移」排好先后顺序，系统将按顺序拼合成单个 MP4 文件。"
 	hint.theme_type_variation = &"MutedHint"
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	page.add_child(hint)
@@ -604,10 +784,10 @@ func _build_tab_gif(tabs: TabContainer) -> void:
 	_gif_start_edit.text = "00:00:00"
 	_gif_start_edit.placeholder_text = "开始时间"
 	_gif_start_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_gif_start_edit.text_changed.connect(func(_t: String) -> void: _refresh_command_preview())
+	_gif_start_edit.text_changed.connect(func(_t: String) -> void: _on_range_edit_changed(true))
 	gs_pair.add_child(_gif_start_edit)
-	var gs_btn := _make_small_btn("当前时间")
-	gs_btn.pressed.connect(func() -> void: _fill_current_time(_gif_start_edit))
+	var gs_btn := _make_small_btn("主播放时间")
+	gs_btn.pressed.connect(func() -> void: _fill_current_time(_gif_start_edit, true))
 	gs_pair.add_child(gs_btn)
 	time_row.add_child(_wrap_field("开始时间", gs_pair))
 
@@ -616,10 +796,10 @@ func _build_tab_gif(tabs: TabContainer) -> void:
 	_gif_end_edit = LineEdit.new()
 	_gif_end_edit.placeholder_text = "留空则至结尾（建议 5-15 秒）"
 	_gif_end_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_gif_end_edit.text_changed.connect(func(_t: String) -> void: _refresh_command_preview())
+	_gif_end_edit.text_changed.connect(func(_t: String) -> void: _on_range_edit_changed(false))
 	ge_pair.add_child(_gif_end_edit)
-	var ge_btn := _make_small_btn("当前时间")
-	ge_btn.pressed.connect(func() -> void: _fill_current_time(_gif_end_edit))
+	var ge_btn := _make_small_btn("主播放时间")
+	ge_btn.pressed.connect(func() -> void: _fill_current_time(_gif_end_edit, false))
 	ge_pair.add_child(ge_btn)
 	time_row.add_child(_wrap_field("结束时间", ge_pair))
 	page.add_child(time_row)
@@ -941,12 +1121,14 @@ func _on_remove_selected() -> void:
 	if idx >= 0 and idx < _files.size():
 		_files.remove_at(idx)
 	_refresh_queue_ui(mini(idx, _files.size() - 1))
+	_sync_preview_for_selected_file()
 	_refresh_command_preview()
 
 
 func _on_clear_queue() -> void:
 	_files.clear()
 	_refresh_queue_ui()
+	_clear_preview()
 	_refresh_command_preview()
 
 
@@ -971,7 +1153,7 @@ func _refresh_queue_ui(select_idx: int = -1) -> void:
 				suffix = "  [%s]" % " · ".join(meta_parts)
 		_queue_list.add_item("%d. %s%s" % [idx + 1, p.get_file(), suffix])
 		_queue_list.set_item_tooltip(idx, p)
-	_queue_count_lbl.text = "%d 个文件" % _files.size()
+	_queue_count_lbl.text = "%d 项" % _files.size()
 	if select_idx >= 0 and select_idx < _queue_list.item_count:
 		_queue_list.select(select_idx)
 	_sync_queue_buttons()
@@ -991,6 +1173,7 @@ func _sync_queue_buttons() -> void:
 func _sync_all_control_states() -> void:
 	var running: bool = _toolbox != null and _toolbox.is_running()
 	_sync_queue_buttons()
+	_sync_preview_controls_state()
 
 	if _conv_transcode_box != null and _conv_remux_chk != null:
 		_conv_transcode_box.visible = not _conv_remux_chk.button_pressed
@@ -1031,12 +1214,12 @@ func _sync_all_control_states() -> void:
 			_start_btn.theme_type_variation = &"PrimaryButton"
 
 
-func _fill_current_time(target_edit: LineEdit) -> void:
+func _fill_current_time(target_edit: LineEdit, is_start: bool = true) -> void:
 	if not _get_current_time_cb.is_valid():
 		return
 	var sec: float = float(_get_current_time_cb.call())
 	target_edit.text = FfmpegToolbox.format_timecode(maxf(0.0, sec))
-	_refresh_command_preview()
+	_on_range_edit_changed(is_start)
 
 
 func _refresh_command_preview() -> void:
@@ -1134,6 +1317,464 @@ func _on_batch_finished(success_count: int, fail_count: int, cancelled: bool, ou
 		_reveal_out_btn.text = "打开输出目录" if is_dir else "定位输出文件"
 
 
+# ==================== Interactive Video Edit & Trim Preview ====================
+
+func _process(delta: float) -> void:
+	if not visible or _preview_media == null or _preview_path.is_empty():
+		return
+	if _pending_preview_seek >= 0.0 and (Time.get_ticks_msec() - _last_preview_seek_msec) >= 40:
+		var seek_target: float = _pending_preview_seek
+		_pending_preview_seek = -1.0
+		_last_preview_seek_msec = Time.get_ticks_msec()
+		_preview_media.seek(seek_target)
+		_preview_needs_frame = true
+
+	var interval: float = 0.016 if (_preview_playing or _preview_needs_frame) else 0.08
+	_preview_poll_accum += delta
+	if _preview_poll_accum < interval:
+		return
+	_preview_poll_accum = 0.0
+
+	var st: Dictionary = _preview_media.snapshot()
+	var loaded: bool = bool(st.get("loaded", false))
+	var finished: bool = bool(st.get("finished", false))
+	var dur: float = float(st.get("duration", 0.0))
+	if dur > 0.0:
+		_preview_duration = dur
+	var pos: float = float(st.get("position", _preview_pos)) if loaded else _preview_pos
+	_preview_pos = clampf(pos, 0.0, _preview_duration) if _preview_duration > 0.0 else maxf(0.0, pos)
+	_preview_playing = loaded and not bool(st.get("paused", true))
+
+	if _preview_loop_clip and _is_range_tab():
+		var s_sec: float = _get_active_start_sec()
+		var e_sec: float = _get_active_effective_end_sec()
+		if finished:
+			_preview_media.open_file(_preview_path, false)
+			if s_sec > 0.05:
+				_preview_media.seek(s_sec)
+			_preview_needs_frame = true
+		elif _preview_playing and e_sec > s_sec + 0.08 and _preview_pos >= e_sec - 0.04:
+			_preview_media.seek(s_sec)
+			_preview_pos = s_sec
+			_preview_needs_frame = true
+	elif finished and _preview_playing:
+		_preview_playing = false
+
+	var img: Image = _preview_media.next_frame()
+	if img != null and img.get_width() > 0 and img.get_height() > 0:
+		_preview_raw_image = img
+		_apply_preview_image(img)
+		_preview_needs_frame = false
+		if _pv_empty_lbl != null:
+			_pv_empty_lbl.visible = false
+	elif loaded and not bool(st.get("video", false)) and _pv_empty_lbl != null:
+		_pv_empty_lbl.text = "当前文件为纯音频（支持下方拖动试定位）"
+		_pv_empty_lbl.visible = true
+		_preview_needs_frame = false
+
+	if _trim_bar != null:
+		_trim_bar.duration = _preview_duration
+		_trim_bar.position_sec = _preview_pos
+	if _pv_time_lbl != null:
+		_pv_time_lbl.text = "%s / %s" % [_format_short_time(_preview_pos), _format_short_time(_preview_duration)]
+	if _pv_play_btn != null:
+		_pv_play_btn.text = "暂停" if _preview_playing else "播放"
+
+
+func _ensure_preview_media() -> bool:
+	if _preview_media != null:
+		return true
+	if _toolbox == null or not ClassDB.class_exists(&"IplayMedia"):
+		return false
+	var runtime_dir: String = _toolbox.get_runtime_dir()
+	if runtime_dir.is_empty():
+		return false
+	var m: Object = ClassDB.instantiate(&"IplayMedia")
+	var err: String = str(m.start(runtime_dir, true))
+	if not err.is_empty():
+		return false
+	m.set_viewport_size(480, 270)
+	_preview_media = m
+	return true
+
+
+func _sync_preview_for_selected_file() -> void:
+	if not visible:
+		return
+	if _files.is_empty():
+		_clear_preview()
+		return
+	var sel: PackedInt32Array = _queue_list.get_selected_items() if _queue_list != null else PackedInt32Array()
+	var idx: int = int(sel[0]) if not sel.is_empty() else 0
+	if idx < 0 or idx >= _files.size():
+		idx = 0
+	var entry: Dictionary = _files[idx]
+	var path: String = str(entry.get("path", ""))
+	if path.is_empty() or not FileAccess.file_exists(path):
+		_clear_preview()
+		return
+	if path == _preview_path and _preview_media != null:
+		var known_dur: float = float(entry.get("duration", 0.0))
+		if known_dur > 0.0 and _preview_duration <= 0.0:
+			_preview_duration = known_dur
+		_sync_trim_bar_from_edits()
+		_update_preview_badge()
+		return
+	_load_preview_file(path, float(entry.get("duration", 0.0)))
+
+
+func _load_preview_file(path: String, fallback_duration: float = 0.0) -> void:
+	if not _ensure_preview_media():
+		return
+	_preview_path = path
+	_preview_duration = maxf(0.0, fallback_duration)
+	_preview_pos = 0.0
+	_preview_playing = false
+	_preview_loop_clip = false
+	_preview_needs_frame = true
+	_preview_raw_image = null
+	_pending_preview_seek = -1.0
+	if _pv_loop_btn != null:
+		_pv_loop_btn.set_pressed_no_signal(false)
+	if _pv_rect != null:
+		_pv_rect.texture = null
+	if _pv_empty_lbl != null:
+		_pv_empty_lbl.text = "正在加载预览画面…"
+		_pv_empty_lbl.visible = true
+	_preview_media.open_file(path, true)
+	OS.low_processor_usage_mode = false
+	_sync_preview_controls_state()
+	_sync_trim_bar_from_edits()
+	_update_preview_badge()
+
+
+func _clear_preview() -> void:
+	_preview_path = ""
+	_preview_duration = 0.0
+	_preview_pos = 0.0
+	_preview_playing = false
+	_preview_loop_clip = false
+	_preview_needs_frame = false
+	_preview_raw_image = null
+	_pending_preview_seek = -1.0
+	if _preview_media != null:
+		_preview_media.stop()
+	if _pv_rect != null:
+		_pv_rect.texture = null
+	if _pv_empty_lbl != null:
+		_pv_empty_lbl.text = "添加视频后可在此实时预览画面、拖拽剪辑区间"
+		_pv_empty_lbl.visible = true
+	if _trim_bar != null:
+		_trim_bar.duration = 0.0
+		_trim_bar.position_sec = 0.0
+	if _pv_time_lbl != null:
+		_pv_time_lbl.text = "00:00 / 00:00"
+	if _pv_loop_btn != null:
+		_pv_loop_btn.set_pressed_no_signal(false)
+	_sync_preview_controls_state()
+	_update_preview_badge()
+
+
+func _pause_preview() -> void:
+	_preview_loop_clip = false
+	if _pv_loop_btn != null:
+		_pv_loop_btn.set_pressed_no_signal(false)
+	if _preview_media != null and _preview_playing:
+		_preview_media.toggle_pause()
+	_preview_playing = false
+	if _pv_play_btn != null:
+		_pv_play_btn.text = "播放"
+
+
+func _on_dialog_visibility_changed() -> void:
+	if not visible:
+		_pause_preview()
+
+
+func _on_preview_play_pressed() -> void:
+	if _preview_path.is_empty() or _preview_media == null:
+		return
+	var st: Dictionary = _preview_media.snapshot()
+	if bool(st.get("finished", false)) or not bool(st.get("loaded", false)):
+		_preview_media.open_file(_preview_path, false)
+		if _preview_loop_clip and _is_range_tab():
+			var s_sec: float = _get_active_start_sec()
+			if s_sec > 0.05:
+				_preview_media.seek(s_sec)
+		_preview_playing = true
+		_preview_needs_frame = true
+	else:
+		_preview_media.toggle_pause()
+		_preview_playing = not _preview_playing
+	if _preview_playing:
+		OS.low_processor_usage_mode = false
+	_pv_play_btn.text = "暂停" if _preview_playing else "播放"
+
+
+func _step_preview_frame(forward: bool) -> void:
+	if _preview_path.is_empty() or _preview_media == null:
+		return
+	if _preview_playing:
+		_pause_preview()
+	_preview_media.step_frame(forward)
+	_preview_needs_frame = true
+	OS.low_processor_usage_mode = false
+
+
+func _seek_preview(sec: float, immediate: bool = false) -> void:
+	if _preview_path.is_empty() or _preview_media == null:
+		return
+	var clamped: float = clampf(sec, 0.0, _preview_duration) if _preview_duration > 0.0 else maxf(0.0, sec)
+	_preview_pos = clamped
+	if _trim_bar != null:
+		_trim_bar.position_sec = clamped
+	if _pv_time_lbl != null:
+		_pv_time_lbl.text = "%s / %s" % [_format_short_time(_preview_pos), _format_short_time(_preview_duration)]
+	var now: int = Time.get_ticks_msec()
+	if immediate or (now - _last_preview_seek_msec) >= 40:
+		_pending_preview_seek = -1.0
+		_last_preview_seek_msec = now
+		_preview_media.seek(clamped)
+		_preview_needs_frame = true
+		OS.low_processor_usage_mode = false
+	else:
+		_pending_preview_seek = clamped
+
+
+func _on_trim_bar_seek(sec: float) -> void:
+	_seek_preview(sec, false)
+
+
+func _on_trim_bar_range_changed(s_sec: float, e_sec: float, active_handle: String) -> void:
+	var s_edit: LineEdit = _active_start_edit()
+	var e_edit: LineEdit = _active_end_edit()
+	_syncing_range_edits = true
+	if s_edit != null:
+		s_edit.text = FfmpegToolbox.format_timecode(s_sec)
+	if e_edit != null:
+		e_edit.text = "" if e_sec <= 0.0 else FfmpegToolbox.format_timecode(e_sec)
+	_syncing_range_edits = false
+	_update_preview_badge()
+	_refresh_command_preview()
+	var scrub_target: float = s_sec if active_handle == "start" else (e_sec if e_sec > 0.0 else _preview_duration)
+	_seek_preview(scrub_target, false)
+
+
+func _on_preview_mark_in() -> void:
+	var s_edit: LineEdit = _active_start_edit()
+	if s_edit == null or _preview_path.is_empty():
+		return
+	var cur: float = _preview_pos
+	var e_sec: float = _get_active_end_sec()
+	if e_sec > 0.0 and cur >= e_sec - 0.1:
+		cur = maxf(0.0, e_sec - 0.1)
+	_syncing_range_edits = true
+	s_edit.text = FfmpegToolbox.format_timecode(cur)
+	_syncing_range_edits = false
+	_sync_trim_bar_from_edits()
+	_refresh_command_preview()
+
+
+func _on_preview_mark_out() -> void:
+	var e_edit: LineEdit = _active_end_edit()
+	if e_edit == null or _preview_path.is_empty():
+		return
+	var s_sec: float = _get_active_start_sec()
+	var cur: float = maxf(s_sec + 0.1, _preview_pos)
+	if _preview_duration > 0.0:
+		cur = minf(cur, _preview_duration)
+	_syncing_range_edits = true
+	e_edit.text = FfmpegToolbox.format_timecode(cur)
+	_syncing_range_edits = false
+	_sync_trim_bar_from_edits()
+	_refresh_command_preview()
+
+
+func _on_preview_loop_toggled(enabled: bool) -> void:
+	_preview_loop_clip = enabled
+	if _preview_path.is_empty() or _preview_media == null:
+		_preview_loop_clip = false
+		if _pv_loop_btn != null:
+			_pv_loop_btn.set_pressed_no_signal(false)
+		return
+	if enabled:
+		var s_sec: float = _get_active_start_sec()
+		_seek_preview(s_sec, true)
+		if not _preview_playing:
+			_on_preview_play_pressed()
+	else:
+		_pause_preview()
+
+
+func _on_range_edit_changed(is_start: bool) -> void:
+	if _syncing_range_edits:
+		return
+	_sync_trim_bar_from_edits()
+	_refresh_command_preview()
+	if _preview_path.is_empty():
+		return
+	if is_start:
+		var s_sec: float = _get_active_start_sec()
+		_seek_preview(s_sec, true)
+	else:
+		var e_sec: float = _get_active_end_sec()
+		if e_sec > 0.0:
+			_seek_preview(e_sec, true)
+
+
+func _is_range_tab() -> bool:
+	return _tabs != null and (_tabs.current_tab == 1 or _tabs.current_tab == 4)
+
+
+func _active_start_edit() -> LineEdit:
+	if _tabs == null:
+		return null
+	if _tabs.current_tab == 1:
+		return _trim_start_edit
+	if _tabs.current_tab == 4:
+		return _gif_start_edit
+	return null
+
+
+func _active_end_edit() -> LineEdit:
+	if _tabs == null:
+		return null
+	if _tabs.current_tab == 1:
+		return _trim_end_edit
+	if _tabs.current_tab == 4:
+		return _gif_end_edit
+	return null
+
+
+func _get_active_start_sec() -> float:
+	var ed: LineEdit = _active_start_edit()
+	if ed == null:
+		return 0.0
+	return maxf(0.0, FfmpegToolbox.parse_timecode(ed.text))
+
+
+func _get_active_end_sec() -> float:
+	var ed: LineEdit = _active_end_edit()
+	if ed == null:
+		return -1.0
+	return FfmpegToolbox.parse_timecode(ed.text)
+
+
+func _get_active_effective_end_sec() -> float:
+	var e_sec: float = _get_active_end_sec()
+	if e_sec > 0.0:
+		return minf(e_sec, _preview_duration) if _preview_duration > 0.0 else e_sec
+	return _preview_duration
+
+
+func _sync_preview_controls_state() -> void:
+	var has_file: bool = not _preview_path.is_empty()
+	var is_range: bool = _is_range_tab()
+	if _pv_play_btn != null:
+		_pv_play_btn.disabled = not has_file
+	if _pv_step_back_btn != null:
+		_pv_step_back_btn.disabled = not has_file
+	if _pv_step_fwd_btn != null:
+		_pv_step_fwd_btn.disabled = not has_file
+	if _pv_mark_in_btn != null:
+		_pv_mark_in_btn.visible = is_range
+		_pv_mark_in_btn.disabled = not has_file
+	if _pv_mark_out_btn != null:
+		_pv_mark_out_btn.visible = is_range
+		_pv_mark_out_btn.disabled = not has_file
+	if _pv_loop_btn != null:
+		_pv_loop_btn.visible = is_range
+		_pv_loop_btn.disabled = not has_file
+		if not is_range and _preview_loop_clip:
+			_preview_loop_clip = false
+			_pv_loop_btn.set_pressed_no_signal(false)
+	if _trim_bar != null:
+		_trim_bar.show_range = is_range
+
+
+func _sync_trim_bar_from_edits() -> void:
+	if _trim_bar == null:
+		return
+	var is_range: bool = _is_range_tab()
+	_trim_bar.show_range = is_range
+	_trim_bar.duration = _preview_duration
+	if is_range:
+		_trim_bar.start_sec = _get_active_start_sec()
+		_trim_bar.end_sec = _get_active_end_sec()
+	_update_preview_badge()
+
+
+func _active_preview_transform() -> String:
+	if _tabs == null or _tabs.current_tab != 0 or _conv_remux_chk == null or _conv_remux_chk.button_pressed:
+		return "none"
+	return str(_selected_meta(_conv_transform_opt, "none"))
+
+
+func _apply_preview_image(src: Image) -> void:
+	if _pv_rect == null or src == null:
+		return
+	var xform: String = _active_preview_transform()
+	var display_img: Image = src
+	if xform != "none":
+		display_img = src.duplicate()
+		if xform == "cw90":
+			display_img.rotate_90(CLOCKWISE)
+		elif xform == "ccw90":
+			display_img.rotate_90(COUNTERCLOCKWISE)
+		elif xform == "rot180":
+			display_img.rotate_180()
+		elif xform == "hflip":
+			display_img.flip_x()
+	if _preview_texture == null or _preview_texture.get_width() != display_img.get_width() or _preview_texture.get_height() != display_img.get_height():
+		_preview_texture = ImageTexture.create_from_image(display_img)
+		_pv_rect.texture = _preview_texture
+	else:
+		_preview_texture.update(display_img)
+
+
+func _reapply_preview_transform() -> void:
+	if _preview_raw_image != null:
+		_apply_preview_image(_preview_raw_image)
+	_update_preview_badge()
+
+
+func _update_preview_badge() -> void:
+	if _pv_badge_lbl == null:
+		return
+	if _preview_path.is_empty():
+		_pv_badge_lbl.text = "未选择视频"
+		return
+	if _is_range_tab():
+		var s_sec: float = _get_active_start_sec()
+		var e_sec: float = _get_active_effective_end_sec()
+		var span: float = maxf(0.0, e_sec - s_sec) if e_sec > s_sec else 0.0
+		if span > 0.0:
+			_pv_badge_lbl.text = "剪辑区间 %s → %s（%.1fs）" % [_format_short_time(s_sec), _format_short_time(e_sec), span]
+		else:
+			_pv_badge_lbl.text = _preview_path.get_file()
+		return
+	var xform: String = _active_preview_transform()
+	var xform_names := {"cw90": "顺时针 90°", "ccw90": "逆时针 90°", "rot180": "旋转 180°", "hflip": "水平镜像"}
+	if xform_names.has(xform):
+		_pv_badge_lbl.text = "%s · 预览：%s" % [_preview_path.get_file(), str(xform_names[xform])]
+	else:
+		_pv_badge_lbl.text = _preview_path.get_file()
+
+
+static func _format_short_time(sec: float) -> String:
+	var clamped: float = maxf(0.0, sec)
+	var total: int = int(floor(clamped))
+	@warning_ignore("integer_division")
+	var hh: int = total / 3600
+	@warning_ignore("integer_division")
+	var mm: int = (total / 60) % 60
+	var ss: int = total % 60
+	var tenths: int = int(floor((clamped - float(total)) * 10.0))
+	if hh > 0:
+		return "%d:%02d:%02d.%d" % [hh, mm, ss, tenths]
+	return "%02d:%02d.%d" % [mm, ss, tenths]
+
+
 func _wrap_field(label_text: String, ctrl: Control) -> VBoxContainer:
 	var box := VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1159,3 +1800,4 @@ func _selected_meta(opt: OptionButton, fallback: Variant) -> Variant:
 		return fallback
 	var meta: Variant = opt.get_item_metadata(opt.selected)
 	return meta if meta != null else fallback
+

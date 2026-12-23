@@ -375,6 +375,8 @@ func _exit_tree() -> void:
 	if _live_subtitles != null:
 		_live_subtitles.shutdown()
 		_live_subtitles = null
+	if _toolbox_dialog != null:
+		_toolbox_dialog.shutdown()
 	if _toolbox != null:
 		_toolbox.shutdown()
 		_toolbox = null
@@ -2040,7 +2042,7 @@ func _update_controls() -> void:
 	_play_button.disabled = not (ready or ended or can_start_queue)
 	var playing: bool = ready and not bool(_state.get("paused", true))
 	var rec_busy: bool = _recorder != null and _recorder.is_busy()
-	var tb_busy: bool = _toolbox != null and _toolbox.is_running()
+	var tb_busy: bool = (_toolbox != null and _toolbox.is_running()) or (_toolbox_dialog != null and _toolbox_dialog.is_preview_active())
 	OS.low_processor_usage_mode = not ((playing and bool(_state.get("video", false))) or rec_busy or _region_selecting or tb_busy)
 	_play_button.text = "暂停" if playing else "播放"
 	_play_button.icon = _icons["pause"] if playing else _icons["play"]
