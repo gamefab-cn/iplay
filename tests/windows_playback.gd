@@ -5,6 +5,7 @@ const VideoShaders = preload("res://video_shaders.gd")
 const SubtitleModels = preload("res://subtitle_models.gd")
 const LiveSubtitles = preload("res://live_subtitles.gd")
 const ScreenRecorder = preload("res://screen_recorder.gd")
+const FfmpegToolbox = preload("res://ffmpeg_toolbox.gd")
 
 
 func _ready() -> void:
@@ -106,6 +107,10 @@ func _ready() -> void:
 	if not await _check_screen_recorder(app, media):
 		return
 
+	_trace("start_ffmpeg_toolbox")
+	if not await _check_ffmpeg_toolbox(app):
+		return
+
 	_trace("start_queue")
 	if not await _check_queue(app, media):
 		return
@@ -114,7 +119,7 @@ func _ready() -> void:
 	if not await _check_portrait_and_viewport_scaling(app, media):
 		return
 	_trace("all_passed")
-	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, enhance, speed, context_menu, live_subtitles, screen_recorder, playlist and privacy.")
+	print("Windows x64 playback passed: decoded video, pause, seek, resume, replay, hidpi, aspect, hwdec, enhance, speed, context_menu, live_subtitles, screen_recorder, ffmpeg_toolbox, playlist and privacy.")
 	get_tree().quit()
 
 
@@ -162,7 +167,7 @@ func _check_display_scale(app: Control) -> bool:
 	if DisplayScale.BASE_WINDOW_SIZE != Vector2i(1280, 720):
 		return _fail_check("DisplayScale.BASE_WINDOW_SIZE should default to 1280x720.")
 	if DisplayScale.is_compact_width(0.0) or not DisplayScale.is_compact_width(600.0) \
-			or not DisplayScale.is_compact_width(1019.0) or DisplayScale.is_compact_width(1020.0) \
+			or not DisplayScale.is_compact_width(1099.0) or DisplayScale.is_compact_width(1100.0) \
 			or DisplayScale.is_compact_width(1280.0):
 		return _fail_check("DisplayScale.is_compact_width threshold check failed.")
 	if DisplayScale.available_dialog_size(Vector2(600, 350)) != Vector2i(576, 294) \
@@ -981,6 +986,223 @@ func _check_screen_recorder(app: Control, media: Object) -> bool:
 		return _fail_check("Recorded MP4 failed full decode verification (size=%d, rc=%d)." % [rec_size, decode_rc])
 	_trace("screen_recorder_real_ok backend=%s stop_ms=%d size=%d" % [recorder.get_capture_backend(), stop_elapsed_ms, rec_size])
 	return true
+
+
+func _check_ffmpeg_toolbox(app: Control) -> bool:
+	var toolbox: FfmpegToolbox = app.get("_toolbox")
+	var record_btn: Button = app.get_node("%RecordScreen")
+	var toolbox_btn: Button = app.get_node("%Toolbox")
+	if toolbox == null or record_btn == null or toolbox_btn == null:
+		return _fail_check("FfmpegToolbox or standalone Toolbox button was not initialized.")
+	if not ClassDB.class_exists(&"IplayFfmpegTask") or not toolbox.is_available():
+		return _fail_check("IplayFfmpegTask binding or bundled ffmpeg.exe unavailable for toolbox.")
+
+	# 1. Standalone Toolbox button sits immediately next to RecordScreen and is enabled.
+	if toolbox_btn.get_index() != record_btn.get_index() + 1:
+		return _fail_check("Toolbox button is not placed immediately next to RecordScreen.")
+	if toolbox_btn.disabled:
+		return _fail_check("Toolbox button should be enabled.")
+
+	# 2. Context menu exposes CTX_TOOLBOX and opens ToolboxDialog cleanly.
+	app.call("_rebuild_context_menu")
+	var ctx_menu: PopupMenu = app.get("_context_menu")
+	var tb_ctx_idx: int = ctx_menu.get_item_index(int(app.CTX_TOOLBOX))
+	if tb_ctx_idx == -1 or ctx_menu.is_item_disabled(tb_ctx_idx):
+		return _fail_check("Context menu missing enabled CTX_TOOLBOX item.")
+	if not bool(app.call("_open_toolbox_dialog")):
+		return _fail_check("Failed to open ToolboxDialog.")
+	var tb_dlg: AcceptDialog = app.get("_toolbox_dialog")
+	if tb_dlg == null or not tb_dlg.visible:
+		return _fail_check("ToolboxDialog did not become visible.")
+	tb_dlg.hide()
+
+	# 3. Probe real media file (6s, 640x360, video + audio, non-ASCII Chinese filename).
+	var args := OS.get_cmdline_user_args()
+	if args.is_empty():
+		return _fail_check("No sample media argument available for toolbox E2E.")
+	var sample_path: String = str(args[0])
+	var probed: Dictionary = toolbox.probe_file(sample_path)
+	if float(probed.get("duration", 0.0)) < 4.5 or int(probed.get("width", 0)) != 640 \
+			or int(probed.get("height", 0)) != 360 or not bool(probed.get("has_video", false)) \
+			or not bool(probed.get("has_audio", false)):
+		return _fail_check("IplayFfmpegTask.probe_media returned unexpected metadata: " + str(probed))
+
+	var out_dir: String = OS.get_user_data_dir().path_join("test_toolbox_out_%d" % OS.get_process_id())
+	DirAccess.make_dir_recursive_absolute(out_dir)
+
+	var sample_entry: Dictionary = {
+		"path": sample_path,
+		"duration": float(probed.get("duration", 6.0)),
+		"width": int(probed.get("width", 640)),
+		"height": int(probed.get("height", 360)),
+		"has_video": true,
+		"has_audio": true,
+	}
+
+	# 4a. Multi-file batch trim (2 identical-source clips -> clean MP4+AAC for subsequent lossless concat).
+	var trim_res: Dictionary = await _run_toolbox_batch(toolbox, [sample_entry, sample_entry], {
+		"mode": FfmpegToolbox.MODE_TRIM,
+		"use_source_dir": false,
+		"output_dir": out_dir,
+		"start_sec": 0.0,
+		"end_sec": 1.2,
+		"trim_accurate": true,
+		"codec": "h264",
+		"quality": "std",
+	})
+	var trim_outs: PackedStringArray = trim_res.get("outputs", PackedStringArray())
+	if int(trim_res.get("success", 0)) != 2 or int(trim_res.get("fail", 1)) != 0 or trim_outs.size() != 2:
+		_cleanup_dir_recursive(out_dir)
+		return _fail_check("Toolbox batch trim failed: " + str(trim_res))
+	for p in trim_outs:
+		if _file_byte_size(p) < 1024:
+			_cleanup_dir_recursive(out_dir)
+			return _fail_check("Toolbox batch trim output too small: " + p)
+
+	# 4b. FLAC lossless audio extraction (verifies newly enabled CONFIG_FLAC_ENCODER).
+	var flac_res: Dictionary = await _run_toolbox_batch(toolbox, [sample_entry], {
+		"mode": FfmpegToolbox.MODE_AUDIO,
+		"use_source_dir": false,
+		"output_dir": out_dir,
+		"audio_action": "extract",
+		"audio_format": "flac",
+		"loudnorm": false,
+	})
+	var flac_outs: PackedStringArray = flac_res.get("outputs", PackedStringArray())
+	if int(flac_res.get("success", 0)) != 1 or flac_outs.is_empty() or _file_byte_size(flac_outs[0]) < 512 \
+			or not _file_starts_with(flac_outs[0], PackedByteArray([0x66, 0x4C, 0x61, 0x43])):
+		_cleanup_dir_recursive(out_dir)
+		return _fail_check("Toolbox FLAC extraction failed: " + str(flac_res))
+
+	# 4c. High-quality palette GIF export (verifies CONFIG_GIF_ENCODER + palettegen/paletteuse).
+	var gif_res: Dictionary = await _run_toolbox_batch(toolbox, [sample_entry], {
+		"mode": FfmpegToolbox.MODE_GIF,
+		"use_source_dir": false,
+		"output_dir": out_dir,
+		"gif_submode": "gif",
+		"start_sec": 0.0,
+		"end_sec": 1.2,
+		"gif_fps": 8,
+		"gif_width": 320,
+	})
+	var gif_outs: PackedStringArray = gif_res.get("outputs", PackedStringArray())
+	if int(gif_res.get("success", 0)) != 1 or gif_outs.is_empty() or _file_byte_size(gif_outs[0]) < 512 \
+			or not _file_starts_with(gif_outs[0], PackedByteArray([0x47, 0x49, 0x46, 0x38])):
+		_cleanup_dir_recursive(out_dir)
+		return _fail_check("Toolbox GIF export failed: " + str(gif_res))
+
+	# 4d. PNG batch frame extraction (verifies zlib + CONFIG_PNG_ENCODER + directory output).
+	var frames_res: Dictionary = await _run_toolbox_batch(toolbox, [sample_entry], {
+		"mode": FfmpegToolbox.MODE_GIF,
+		"use_source_dir": false,
+		"output_dir": out_dir,
+		"gif_submode": "frames",
+		"start_sec": 0.0,
+		"end_sec": 2.0,
+		"frame_format": "png",
+		"frame_interval": 1.0,
+	})
+	var frames_outs: PackedStringArray = frames_res.get("outputs", PackedStringArray())
+	if int(frames_res.get("success", 0)) != 1 or frames_outs.is_empty() or not DirAccess.dir_exists_absolute(frames_outs[0]):
+		_cleanup_dir_recursive(out_dir)
+		return _fail_check("Toolbox PNG frame extraction failed: " + str(frames_res))
+	var first_png: String = frames_outs[0].path_join("frame_0001.png")
+	if _file_byte_size(first_png) < 256 or not _file_starts_with(first_png, PackedByteArray([0x89, 0x50, 0x4E, 0x47])):
+		_cleanup_dir_recursive(out_dir)
+		return _fail_check("Toolbox PNG frame output missing or invalid PNG header: " + first_png)
+
+	# 4e. Lossless concat of the two trimmed MP4 clips.
+	var concat_inputs: Array = []
+	for p in trim_outs:
+		concat_inputs.append({"path": p, "duration": 1.2, "width": 640, "height": 360, "has_video": true, "has_audio": true})
+	var concat_res: Dictionary = await _run_toolbox_batch(toolbox, concat_inputs, {
+		"mode": FfmpegToolbox.MODE_CONCAT,
+		"use_source_dir": false,
+		"output_dir": out_dir,
+		"concat_reencode": false,
+	})
+	var concat_outs: PackedStringArray = concat_res.get("outputs", PackedStringArray())
+	if int(concat_res.get("success", 0)) != 1 or concat_outs.is_empty() or _file_byte_size(concat_outs[0]) < 2048:
+		_cleanup_dir_recursive(out_dir)
+		return _fail_check("Toolbox lossless concat failed: " + str(concat_res))
+	var merged_probe: Dictionary = toolbox.probe_file(concat_outs[0])
+	_cleanup_dir_recursive(out_dir)
+	if float(merged_probe.get("duration", 0.0)) < 1.8:
+		return _fail_check("Toolbox concat duration shorter than expected: " + str(merged_probe))
+
+	_trace("ffmpeg_toolbox_ok")
+	return true
+
+
+func _run_toolbox_batch(toolbox: FfmpegToolbox, files: Array, cfg: Dictionary) -> Dictionary:
+	var result: Dictionary = {
+		"done": false,
+		"success": 0,
+		"fail": 0,
+		"cancelled": false,
+		"outputs": PackedStringArray(),
+		"error": "",
+	}
+	var cb := func(s: int, f: int, c: bool, outs: PackedStringArray, err: String) -> void:
+		result["done"] = true
+		result["success"] = s
+		result["fail"] = f
+		result["cancelled"] = c
+		result["outputs"] = outs
+		result["error"] = err
+	toolbox.batch_finished.connect(cb, CONNECT_ONE_SHOT)
+	var start_err: String = toolbox.start_batch(files, cfg)
+	if not start_err.is_empty():
+		if toolbox.batch_finished.is_connected(cb):
+			toolbox.batch_finished.disconnect(cb)
+		result["error"] = start_err
+		result["fail"] = 1
+		return result
+	for _i in range(400):
+		if bool(result["done"]):
+			break
+		await get_tree().create_timer(0.05).timeout
+	if not bool(result["done"]):
+		toolbox.cancel_batch()
+		result["error"] = "Toolbox batch timed out after 20s"
+		result["fail"] = 1
+	return result
+
+
+func _file_byte_size(path: String) -> int:
+	var fa := FileAccess.open(path, FileAccess.READ)
+	if fa == null:
+		return 0
+	var sz: int = fa.get_length()
+	fa.close()
+	return sz
+
+
+func _file_starts_with(path: String, magic: PackedByteArray) -> bool:
+	var fa := FileAccess.open(path, FileAccess.READ)
+	if fa == null:
+		return false
+	var head: PackedByteArray = fa.get_buffer(magic.size())
+	fa.close()
+	return head == magic
+
+
+func _cleanup_dir_recursive(dir_path: String) -> void:
+	var dir := DirAccess.open(dir_path)
+	if dir == null:
+		return
+	dir.list_dir_begin()
+	var name: String = dir.get_next()
+	while not name.is_empty():
+		if name != "." and name != "..":
+			var full: String = dir_path.path_join(name)
+			if dir.current_is_dir():
+				_cleanup_dir_recursive(full)
+			else:
+				DirAccess.remove_absolute(full)
+		name = dir.get_next()
+	dir.list_dir_end()
+	DirAccess.remove_absolute(dir_path)
 
 
 func _wait_for_file(app: Control, media: Object, path: String) -> bool:

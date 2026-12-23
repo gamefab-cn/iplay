@@ -11,10 +11,13 @@ const SubtitleStyleDialog = preload("res://subtitle_style_dialog.gd")
 const MediaInfoDialog = preload("res://media_info_dialog.gd")
 const ScreenRecorder = preload("res://screen_recorder.gd")
 const RecorderDialog = preload("res://recorder_dialog.gd")
+const FfmpegToolbox = preload("res://ffmpeg_toolbox.gd")
+const ToolboxDialog = preload("res://toolbox_dialog.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
 const SOFTWARE_DECODE_FLAG := "user://software-decode"
 const ENHANCE_MODE_FILE := "user://enhance-mode"
 const PLAYBACK_STATE_PATH := "user://playback-state.json"
+const TOOLBOX_CONFIG_PATH := "user://toolbox-config.json"
 const PLAYBACK_STATE_SAVE_INTERVAL := 5.0
 const ENHANCE_MODES := ["off", "clear", "cinema", "super", "soft"]
 const ASPECT_MODES := [
@@ -49,6 +52,7 @@ const CTX_REVEAL_FILE := 8
 const CTX_SCREENSHOT := 9
 const CTX_FULLSCREEN := 10
 const CTX_RECORD_SCREEN := 11
+const CTX_TOOLBOX := 12
 const CTX_VIDEO_ROTATE := 100
 const CTX_VIDEO_FLIP_H := 101
 const CTX_VIDEO_RESET := 102
@@ -99,6 +103,7 @@ const REPO_URL := "https://github.com/gamefab-cn/iplay"
 @onready var _frame_forward: Button = %FrameForward
 @onready var _screenshot: Button = %Screenshot
 @onready var _record_button: Button = %RecordScreen
+@onready var _toolbox_button: Button = %Toolbox
 @onready var _fullscreen: Button = %Fullscreen
 @onready var _decode_mode: Button = %DecodeMode
 @onready var _enhance: Button = %Enhance
@@ -156,6 +161,9 @@ var _subtitle_dragging := false
 var _subtitle_drag_offset := Vector2.ZERO
 var _recorder: ScreenRecorder
 var _recorder_dialog: RecorderDialog
+var _toolbox: FfmpegToolbox
+var _toolbox_dialog: ToolboxDialog
+var _toolbox_output_dir := ""
 var _region_selecting := false
 var _native_pill_active := false
 var _recorder_config: Dictionary = {}
@@ -271,6 +279,7 @@ func _ready() -> void:
 	_setup_subtitles(headless)
 	_setup_speed()
 	_setup_recorder(headless)
+	_setup_toolbox(headless)
 	_setup_context_menu()
 	_update_fullscreen_controls()
 	_home = OS.get_environment("USERPROFILE")
@@ -285,6 +294,7 @@ func _ready() -> void:
 	_frame_forward.pressed.connect(func() -> void: _step_frame(true))
 	_screenshot.pressed.connect(_take_screenshot)
 	_record_button.pressed.connect(_trigger_record_action)
+	_toolbox_button.pressed.connect(_open_toolbox_dialog)
 	_files.files_selected.connect(_receive_files)
 	_private_files.files_selected.connect(func(paths: PackedStringArray) -> void: _open_private_file(paths[0]))
 	%Private.toggled.connect(_set_private)
@@ -365,6 +375,9 @@ func _exit_tree() -> void:
 	if _live_subtitles != null:
 		_live_subtitles.shutdown()
 		_live_subtitles = null
+	if _toolbox != null:
+		_toolbox.shutdown()
+		_toolbox = null
 	if _recorder != null:
 		_recorder.shutdown()
 		_recorder = null
@@ -401,6 +414,7 @@ func _apply_icons() -> void:
 	_frame_forward.icon = _icons["frame_forward"]
 	_screenshot.icon = _icons["camera"]
 	_record_button.icon = _icons["record"]
+	_toolbox_button.icon = _icons["toolbox"]
 	_fullscreen.icon = _icons["fullscreen"]
 	_decode_mode.icon = _icons["hwdec"]
 	_enhance.icon = _icons["enhance"]
@@ -430,6 +444,7 @@ func _show_startup_error(message: String) -> void:
 	push_error(message)
 	_set_stage_status(message, true)
 	_open_button.disabled = true
+	_toolbox_button.disabled = true
 	_decode_mode.disabled = true
 	_enhance.disabled = true
 	_subtitle_button.disabled = true
@@ -1501,6 +1516,9 @@ func _rebuild_context_menu() -> void:
 	var rec_label: String = "停止屏幕录制（Ctrl+Shift+R）" if rec_busy else ("屏幕录制（隐私模式已禁用）" if _private else "屏幕录制…（Ctrl+Shift+R）")
 	_context_menu.add_item(rec_label, CTX_RECORD_SCREEN)
 	_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_RECORD_SCREEN), _private or _recorder == null or not _recorder.is_available())
+	var tb_running: bool = _toolbox != null and _toolbox.is_running()
+	_context_menu.add_item("影音工具箱（处理中…）" if tb_running else "影音工具箱…", CTX_TOOLBOX)
+	_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_TOOLBOX), _toolbox == null or not _toolbox.is_available())
 	_context_menu.add_item("退出全屏" if _is_fullscreen() else "切换全屏", CTX_FULLSCREEN)
 
 
@@ -1539,6 +1557,8 @@ func _on_context_menu_selected(id: int) -> void:
 			_take_screenshot()
 		CTX_RECORD_SCREEN:
 			_trigger_record_action()
+		CTX_TOOLBOX:
+			_open_toolbox_dialog()
 		CTX_FULLSCREEN:
 			_toggle_fullscreen()
 
@@ -2020,7 +2040,8 @@ func _update_controls() -> void:
 	_play_button.disabled = not (ready or ended or can_start_queue)
 	var playing: bool = ready and not bool(_state.get("paused", true))
 	var rec_busy: bool = _recorder != null and _recorder.is_busy()
-	OS.low_processor_usage_mode = not ((playing and bool(_state.get("video", false))) or rec_busy or _region_selecting)
+	var tb_busy: bool = _toolbox != null and _toolbox.is_running()
+	OS.low_processor_usage_mode = not ((playing and bool(_state.get("video", false))) or rec_busy or _region_selecting or tb_busy)
 	_play_button.text = "暂停" if playing else "播放"
 	_play_button.icon = _icons["pause"] if playing else _icons["play"]
 	_open_button.theme_type_variation = &"OpenButton" if (ready or not _path.is_empty()) else (&"OpenButtonPrivate" if _private else &"OpenButtonIdle")
@@ -2166,6 +2187,7 @@ func _update_fullscreen_controls() -> void:
 	%QueueToggle.disabled = fullscreen or _media == null
 	_queue_panel.visible = %QueueToggle.button_pressed and not fullscreen
 	_update_record_button()
+	_update_toolbox_button()
 	_update_decode_button()
 	_update_enhance_button()
 	_update_subtitle_button()
@@ -2375,6 +2397,7 @@ func _has_modal_dialog_open() -> bool:
 			or (_media_info_dialog != null and _media_info_dialog.visible) \
 			or (_subtitle_file_dialog != null and _subtitle_file_dialog.visible) \
 			or (_recorder_dialog != null and _recorder_dialog.visible) \
+			or (_toolbox_dialog != null and _toolbox_dialog.visible) \
 			or _region_selecting
 
 
@@ -2384,11 +2407,12 @@ func _refresh_embedded_dialogs() -> void:
 		if picker.visible:
 			picker.content_scale_factor = 1.0
 			picker.fit_to(available)
-	var dialog := _subtitle_dialog as Window
-	if dialog != null and dialog.visible:
-		dialog.content_scale_factor = 1.0
-		if dialog.size.x > available.x or dialog.size.y > available.y:
-			dialog.size = dialog.size.min(available).max(Vector2i.ONE)
+	for dlg_obj in [_subtitle_dialog, _toolbox_dialog]:
+		var dialog := dlg_obj as Window
+		if dialog != null and dialog.visible:
+			dialog.content_scale_factor = 1.0
+			if dialog.size.x > available.x or dialog.size.y > available.y:
+				dialog.size = dialog.size.min(available).max(Vector2i.ONE)
 
 
 func _video_input(event: InputEvent) -> void:
@@ -2748,12 +2772,122 @@ func _show_record_done_bar(text: String) -> void:
 		_record_done_bar.hide()
 
 
-func _reveal_file_path(path: String) -> bool:
-	if _private or path.is_empty() or not FileAccess.file_exists(path):
+func _reveal_file_path(path: String, allow_in_private: bool = false) -> bool:
+	if (not allow_in_private and _private) or path.is_empty():
+		return false
+	var is_dir: bool = DirAccess.dir_exists_absolute(path)
+	var is_file: bool = FileAccess.file_exists(path)
+	if not is_dir and not is_file:
 		return false
 	if DisplayServer.get_name() == "headless":
 		return true
+	if is_dir:
+		return OS.shell_open(path) == OK
 	if _recorder != null and _recorder.reveal_file_in_explorer(path):
 		return true
 	var win_path: String = path.replace("/", "\\")
 	return OS.create_process("explorer.exe", PackedStringArray(["/select,", win_path])) > 0
+
+
+# ==================== FFmpeg Toolbox ====================
+
+func _setup_toolbox(headless: bool) -> void:
+	_toolbox = FfmpegToolbox.new()
+	_toolbox.setup(_recorder, _runtime_dir)
+	_toolbox.batch_started.connect(func(_total: int) -> void:
+		_update_toolbox_button()
+	)
+	_toolbox.batch_finished.connect(_on_toolbox_batch_finished)
+	add_child(_toolbox)
+
+	if not headless:
+		_toolbox_output_dir = _load_toolbox_output_dir()
+
+	_toolbox_dialog = ToolboxDialog.new()
+	_toolbox_dialog.setup(
+		_toolbox,
+		func() -> String: return "" if _private else _path,
+		func() -> float: return float(_state.get("position", 0.0)) if bool(_state.get("loaded", false)) else 0.0
+	)
+	_toolbox_dialog.play_output_requested.connect(_on_toolbox_play_output)
+	_toolbox_dialog.reveal_output_requested.connect(func(out_path: String) -> void:
+		_reveal_file_path(out_path, true)
+	)
+	_toolbox_dialog.output_dir_changed.connect(func(dir_path: String) -> void:
+		if not _private:
+			_toolbox_output_dir = dir_path
+			if DisplayServer.get_name() != "headless":
+				_save_toolbox_output_dir(dir_path)
+	)
+	add_child(_toolbox_dialog)
+	_update_toolbox_button()
+
+
+func _load_toolbox_output_dir() -> String:
+	if not FileAccess.file_exists(TOOLBOX_CONFIG_PATH):
+		return ""
+	var raw: String = FileAccess.get_file_as_string(TOOLBOX_CONFIG_PATH)
+	var parsed: Variant = JSON.parse_string(raw)
+	if parsed is Dictionary:
+		return str(parsed.get("output_dir", "")).strip_edges()
+	return ""
+
+
+func _save_toolbox_output_dir(dir_path: String) -> void:
+	var file := FileAccess.open(TOOLBOX_CONFIG_PATH, FileAccess.WRITE)
+	if file == null:
+		return
+	file.store_string(JSON.stringify({"output_dir": dir_path}, "\t"))
+	file.close()
+
+
+func _update_toolbox_button() -> void:
+	if _toolbox_button == null:
+		return
+	var compact: bool = _is_compact_layout()
+	var avail: bool = _toolbox != null and _toolbox.is_available()
+	var running: bool = _toolbox != null and _toolbox.is_running()
+	_toolbox_button.disabled = not avail
+	_toolbox_button.custom_minimum_size = Vector2(32 if compact else 0, 32)
+	_toolbox_button.text = "" if compact else ("处理中…" if running else "工具箱")
+	if running:
+		_toolbox_button.tooltip_text = "FFmpeg 工具箱正在后台处理，点击查看进度"
+	elif not avail:
+		_toolbox_button.tooltip_text = "未找到内置 FFmpeg 工具组件"
+	else:
+		_toolbox_button.tooltip_text = "FFmpeg 影音工具箱（批处理转换 / 裁剪 / 音频提取 / 合并 / GIF 与抽帧）"
+
+
+func _open_toolbox_dialog() -> bool:
+	if _toolbox == null or not _toolbox.is_available():
+		_show_notice("未找到内置 FFmpeg 或工具箱执行组件", true)
+		return false
+	if _toolbox_dialog == null:
+		return false
+	var available: Vector2i = DisplayScale.available_dialog_size(DisplayScale.logical_viewport_size(get_window()))
+	_toolbox_dialog.open_dialog(available, _private, "" if _private else _toolbox_output_dir)
+	return true
+
+
+func _on_toolbox_play_output(out_path: String) -> void:
+	if out_path.is_empty() or not FileAccess.file_exists(out_path):
+		return
+	if _toolbox_dialog != null and _toolbox_dialog.visible:
+		_toolbox_dialog.hide()
+	if _private:
+		_open_private_file(out_path)
+	else:
+		_adding = false
+		_receive_files(PackedStringArray([out_path]))
+
+
+func _on_toolbox_batch_finished(success_count: int, fail_count: int, cancelled: bool, _outputs: PackedStringArray, _last_error: String) -> void:
+	_update_toolbox_button()
+	if _toolbox_dialog == null or not _toolbox_dialog.visible:
+		if cancelled:
+			_show_notice("工具箱任务已取消")
+		elif fail_count == 0:
+			_show_notice("工具箱批处理完成（成功 %d 项）" % success_count)
+		else:
+			_show_notice("工具箱批处理结束：成功 %d 项，失败 %d 项" % [success_count, fail_count], true)
+

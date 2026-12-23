@@ -354,6 +354,13 @@ layout_mode = 2
 tooltip_text = "Windows 屏幕录制（Ctrl+Shift+R）"
 text = "录屏"
 
+[node name="Toolbox" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+tooltip_text = "FFmpeg 影音工具箱（批处理转换 / 裁剪 / 音频提取 / 合并 / GIF 与抽帧）"
+text = "工具箱"
+
 [node name="Fullscreen" type="Button" parent="Margin/Layout/ControlDeck/DeckLayout/Controls"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 32)

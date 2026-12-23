@@ -2,7 +2,7 @@ extends RefCounted
 
 const BASE_WINDOW_SIZE := Vector2i(1280, 720)
 const BASE_MIN_SIZE := Vector2i(480, 320)
-const COMPACT_LOGICAL_WIDTH := 1020.0
+const COMPACT_LOGICAL_WIDTH := 1100.0
 const MIN_SCALE := 1.0
 const MAX_SCALE := 4.0
 const DIALOG_MARGIN := Vector2i(24, 56)

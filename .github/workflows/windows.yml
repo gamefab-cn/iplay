@@ -48,6 +48,7 @@ jobs:
             mingw-w64-ucrt-x86_64-libvpl
             mingw-w64-ucrt-x86_64-vulkan-headers
             mingw-w64-ucrt-x86_64-vulkan-loader
+            mingw-w64-ucrt-x86_64-zlib
 
       - name: Build bundled libmpv and FFmpeg
         if: steps.runtime.outputs.cache-hit != 'true'
