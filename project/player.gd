@@ -13,6 +13,7 @@ const ScreenRecorder = preload("res://screen_recorder.gd")
 const RecorderDialog = preload("res://recorder_dialog.gd")
 const FfmpegToolbox = preload("res://ffmpeg_toolbox.gd")
 const ToolboxDialog = preload("res://toolbox_dialog.gd")
+const BtManager = preload("res://bt_manager.gd")
 const PRIVATE_MODE_FLAG := "user://private-mode"
 const SOFTWARE_DECODE_FLAG := "user://software-decode"
 const ENHANCE_MODE_FILE := "user://enhance-mode"
@@ -53,6 +54,7 @@ const CTX_SCREENSHOT := 9
 const CTX_FULLSCREEN := 10
 const CTX_RECORD_SCREEN := 11
 const CTX_TOOLBOX := 12
+const CTX_OPEN_BT := 13
 const CTX_VIDEO_ROTATE := 100
 const CTX_VIDEO_FLIP_H := 101
 const CTX_VIDEO_RESET := 102
@@ -164,6 +166,12 @@ var _recorder_dialog: RecorderDialog
 var _toolbox: FfmpegToolbox
 var _toolbox_dialog: ToolboxDialog
 var _toolbox_output_dir := ""
+var _bt_manager: Node
+var _bt_dialog: ConfirmationDialog
+var _bt_input: LineEdit
+var _bt_stats: Dictionary = {}
+var _bt_private_warned := false
+var _bt_last_paused := false
 var _region_selecting := false
 var _native_pill_active := false
 var _recorder_config: Dictionary = {}
@@ -277,6 +285,7 @@ func _ready() -> void:
 			_enhance_mode = "off"
 	_enhance.pressed.connect(_cycle_enhance_mode)
 	_setup_subtitles(headless)
+	_setup_bt(headless)
 	_setup_speed()
 	_setup_recorder(headless)
 	_setup_toolbox(headless)
@@ -362,7 +371,7 @@ func _collect_startup_media_args() -> PackedStringArray:
 		var ext: String = arg.get_extension().to_lower()
 		if ext in ["pck", "tscn", "scn", "gd", "godot"]:
 			continue
-		if FileAccess.file_exists(arg):
+		if FileAccess.file_exists(arg) or arg.to_lower().begins_with("magnet:"):
 			collected.append(arg)
 	return collected
 
@@ -372,6 +381,9 @@ func _exit_tree() -> void:
 	if _media != null:
 		_save_playback_state()
 	OS.low_processor_usage_mode = true
+	if _bt_manager != null:
+		_bt_manager.shutdown()
+		_bt_manager = null
 	if _live_subtitles != null:
 		_live_subtitles.shutdown()
 		_live_subtitles = null
@@ -470,13 +482,27 @@ func _choose_file(append: bool = false) -> void:
 func _receive_files(files: PackedStringArray) -> void:
 	if files.is_empty() or _private:
 		return
+	var local_files := PackedStringArray()
+	var bt_source := ""
+	for f in files:
+		if BtManager.is_bt_source(f) and not BtManager.is_bt_uri(f):
+			if bt_source.is_empty():
+				bt_source = f
+		else:
+			local_files.append(f)
+	if not bt_source.is_empty():
+		_open_bt_source(bt_source)
+		if local_files.is_empty():
+			return
+	if local_files.is_empty():
+		return
 	if _adding and not _queue.entries.is_empty():
-		_queue.append(files)
+		_queue.append(local_files)
 		_refresh_queue()
 		_save_playback_state()
 		return
 
-	_queue.replace(files)
+	_queue.replace(local_files)
 	_selected = _queue.entries[0]
 	_play_selected(_selected)
 
@@ -492,7 +518,11 @@ func _files_dropped(files: PackedStringArray) -> void:
 
 
 func _open_private_file(path: String) -> void:
-	if _private:
+	if not _private:
+		return
+	if BtManager.is_bt_source(path) and not BtManager.is_bt_uri(path):
+		_open_bt_source(path)
+	else:
 		_start_media(path)
 
 
@@ -505,6 +535,8 @@ func _start_media(path: String, automatic: bool = false, paused: bool = false) -
 	_handled_end = false
 	_pending_resume = 0.0
 	_sub_delay = 0.0
+	_bt_stats.clear()
+	_bt_last_paused = paused
 	if _media != null:
 		_media.set_subtitle_delay(0.0)
 	if not _private:
@@ -518,7 +550,9 @@ func _start_media(path: String, automatic: bool = false, paused: bool = false) -
 	_hwdec_active = ""
 	_hwdec_switched_by_user = false
 	_update_decode_button()
-	get_window().title = "iplay · 隐私模式" if _private else "iplay · " + path.get_file()
+	var is_bt := BtManager.is_bt_uri(path)
+	var display_title := _display_title_for_path(path)
+	get_window().title = "iplay · 隐私模式" if _private else "iplay · " + display_title
 	if not paused:
 		_picture.texture = null
 	_texture = null
@@ -526,16 +560,32 @@ func _start_media(path: String, automatic: bool = false, paused: bool = false) -
 	_subtitle_caption.hide()
 	_subtitle_caption.text = ""
 	_update_video_tools()
-	_set_stage_status("正在打开…", not paused, path.get_file() if not _private else "")
+	_set_stage_status("正在缓冲 BT 流…" if is_bt else "正在打开…", not paused, display_title if not _private else "")
 	_play_button.disabled = true
 	_position.editable = false
-	_open_error = _media.open_file(path, paused) if FileAccess.file_exists(path) else "找不到文件"
+	var target_open_path := path
+	if is_bt:
+		if _bt_manager == null:
+			_open_error = "BT 流媒体组件未就绪"
+		else:
+			target_open_path = _bt_manager.get_stream_url(path)
+			if target_open_path.is_empty():
+				_open_error = "BT 流地址无效或引擎已停止"
+			else:
+				_bt_manager.set_active_stream(path, paused)
+				_open_error = _media.open_file(target_open_path, paused)
+				if _open_error.is_empty():
+					_bt_manager.request_matching_subtitle(path)
+	else:
+		if _bt_manager != null:
+			_bt_manager.set_active_stream("", true)
+		_open_error = _media.open_file(path, paused) if FileAccess.file_exists(path) else "找不到文件"
 	if not _open_error.is_empty():
 		_media.stop()
 		if _live_subtitles != null:
 			_live_subtitles.clear_media()
 	elif _live_subtitles != null:
-		_live_subtitles.set_media(path)
+		_live_subtitles.set_media(target_open_path)
 	_poll_elapsed = 0.10
 
 
@@ -545,6 +595,9 @@ func _stop_media() -> void:
 	_media.stop()
 	if _live_subtitles != null:
 		_live_subtitles.clear_media()
+	if _bt_manager != null:
+		_bt_manager.set_active_stream("", true)
+	_bt_stats.clear()
 	_path = ""
 	_frame_stepping = false
 	_notice.hide()
@@ -563,18 +616,20 @@ func _stop_media() -> void:
 	_dragging = false
 	get_window().title = "iplay · 隐私模式" if _private else "iplay"
 	if _private:
-		_set_stage_status("隐私模式 · 请选择本地文件", true, "文件单独播放，不加入播放列表或保留路径")
+		_set_stage_status("隐私模式 · 请选择本地文件或种子", true, "单独播放，不加入播放列表或保留本地记录")
 	else:
-		_set_stage_status("拖入媒体，或点击打开文件", true, "支持 MP4 · MKV · MOV · WebM · MP3 · FLAC 等本地媒体", true)
+		_set_stage_status("拖入媒体 / 种子，或点击打开文件", true, "支持 MP4 · MKV · MOV · WebM · 音频 · .torrent / 磁力链接", true)
 	_update_controls()
 
 
 func _set_private(enabled: bool, persist: bool = true) -> void:
 	if enabled and not _private and not _path.is_empty():
 		var regular_state: Dictionary = _media.snapshot()
-		_regular_resume_id = _queue.current if regular_state.get("loaded", false) else 0
+		_regular_resume_id = _queue.current if regular_state.get("loaded", false) and not BtManager.is_bt_uri(_path) else 0
 		_regular_resume_position = float(regular_state.get("position", 0.0))
 	_private = enabled
+	if _bt_manager != null:
+		_bt_manager.on_privacy_changed(enabled)
 	if enabled:
 		if _region_selecting:
 			_region_selecting = false
@@ -620,18 +675,27 @@ func _save_flag(flag_path: String, enabled: bool) -> bool:
 func _save_playback_state(path: String = PLAYBACK_STATE_PATH) -> bool:
 	if path == PLAYBACK_STATE_PATH and DisplayServer.get_name() == "headless":
 		return false
-	var items: PackedStringArray = _queue.ordered_paths()
-	var current_idx: int = _queue.current_index()
+	var raw_items: PackedStringArray = _queue.ordered_paths()
+	var items := PackedStringArray()
+	var current_idx: int = -1
+	var raw_current_idx: int = _queue.current_index()
+	if _private or _path.is_empty():
+		if _regular_resume_id != 0 and _queue.entries.has(_regular_resume_id):
+			raw_current_idx = _queue.entries.find(_regular_resume_id)
+	for i in range(raw_items.size()):
+		if BtManager.is_bt_uri(raw_items[i]):
+			continue
+		if i == raw_current_idx:
+			current_idx = items.size()
+		items.append(raw_items[i])
 	var position: float = 0.0
 	if _private:
 		if _regular_resume_id != 0 and _queue.entries.has(_regular_resume_id):
-			current_idx = _queue.entries.find(_regular_resume_id)
 			position = maxf(_regular_resume_position, 0.0)
 	elif _path.is_empty():
 		if _regular_resume_id != 0 and _queue.entries.has(_regular_resume_id):
-			current_idx = _queue.entries.find(_regular_resume_id)
 			position = maxf(_regular_resume_position, 0.0)
-	elif _media != null:
+	elif _media != null and not BtManager.is_bt_uri(_path):
 		var snap: Dictionary = _media.snapshot()
 		if bool(snap.get("loaded", false)) and not bool(snap.get("finished", false)):
 			position = maxf(float(snap.get("position", 0.0)), 0.0)
@@ -1494,6 +1558,8 @@ func _rebuild_context_menu() -> void:
 		_context_menu.add_item("下一项", CTX_NEXT)
 		_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_NEXT), _next.disabled)
 	_context_menu.add_item("打开文件…", CTX_OPEN)
+	_context_menu.add_item("打开磁力链接 / 种子…（Ctrl+Shift+O）", CTX_OPEN_BT)
+	_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_OPEN_BT), _bt_manager == null or not _bt_manager.has_binary())
 	_context_menu.add_separator()
 	_context_menu.add_submenu_node_item("画面比例与旋转", _ctx_video_menu)
 	_context_menu.add_submenu_node_item("播放速度（%s）" % _format_speed(_playback_speed), _ctx_speed_menu)
@@ -1547,6 +1613,8 @@ func _on_context_menu_selected(id: int) -> void:
 			_step_queue(1)
 		CTX_OPEN:
 			_choose_file()
+		CTX_OPEN_BT:
+			_open_bt_dialog()
 		CTX_HWDEC:
 			_decode_mode.button_pressed = not _hwdec_enabled
 		CTX_ALWAYS_ON_TOP:
@@ -1827,9 +1895,10 @@ func _refresh_queue() -> void:
 		var path: String = _queue.paths[id]
 		var is_active := id == _queue.current and not _private and not _path.is_empty()
 		var has_error := _queue.errors.has(id)
-		var is_audio: bool = path.get_extension().to_lower() in AUDIO_EXTENSIONS
+		var item_name: String = _queue.display_name(id)
+		var is_audio: bool = item_name.get_extension().to_lower() in AUDIO_EXTENSIONS
 		var item_icon: Texture2D = _icons["warn"] if has_error else (_icons["play"] if is_active else (_icons["music"] if is_audio else _icons["film"]))
-		var index: int = _queue_list.add_item(path.get_file(), item_icon)
+		var index: int = _queue_list.add_item(item_name, item_icon)
 		_queue_list.set_item_metadata(index, id)
 		_queue_list.set_item_tooltip(index, path + ("\n" + _queue.errors[id] if has_error else ""))
 		if has_error:
@@ -2041,6 +2110,11 @@ func _update_controls() -> void:
 	var can_start_queue := not _private and _path.is_empty() and not _queue.entries.is_empty()
 	_play_button.disabled = not (ready or ended or can_start_queue)
 	var playing: bool = ready and not bool(_state.get("paused", true))
+	if _bt_manager != null and BtManager.is_bt_uri(_path):
+		var cur_paused: bool = not playing
+		if cur_paused != _bt_last_paused:
+			_bt_last_paused = cur_paused
+			_bt_manager.update_paused(cur_paused)
 	var rec_busy: bool = _recorder != null and _recorder.is_busy()
 	var tb_busy: bool = (_toolbox != null and _toolbox.is_running()) or (_toolbox_dialog != null and _toolbox_dialog.is_preview_active())
 	OS.low_processor_usage_mode = not ((playing and bool(_state.get("video", false))) or rec_busy or _region_selecting or tb_busy)
@@ -2055,11 +2129,17 @@ func _update_controls() -> void:
 		_position.set_value_no_signal(pos if duration > 0.0 else 0.0)
 	_time.text = "%s / %s" % [_format_time(_position.value), _format_time(duration)]
 	_update_subtitle_caption(ready, pos, duration)
+	var buffering: bool = ready and bool(_state.get("paused_for_cache", false))
 	if not error.is_empty():
 		_set_stage_status("无法播放：" + error, true)
+	elif buffering and BtManager.is_bt_uri(_path):
+		var pct: int = clampi(int(_state.get("cache_buffering_state", 0)), 0, 100)
+		var speed_text := _format_bt_speed(int(_bt_stats.get("download_bps", 0)))
+		var peers_active := int(_bt_stats.get("peers_active", 0))
+		_show_notice("BT 缓冲中 %d%% · %s · %d 节点" % [pct, speed_text, peers_active], false)
 	elif ready:
 		var has_video: bool = _state.get("video", false)
-		_set_stage_status("正在播放音频", not has_video, "" if _private else _path.get_file())
+		_set_stage_status("正在播放音频", not has_video, "" if _private else _display_title_for_path(_path))
 	elif ended:
 		_set_stage_status("播放结束", _texture == null)
 	var hwdec_active: String = str(_state.get("hwdec_active", ""))
@@ -2400,6 +2480,7 @@ func _has_modal_dialog_open() -> bool:
 			or (_subtitle_file_dialog != null and _subtitle_file_dialog.visible) \
 			or (_recorder_dialog != null and _recorder_dialog.visible) \
 			or (_toolbox_dialog != null and _toolbox_dialog.visible) \
+			or (_bt_dialog != null and _bt_dialog.visible) \
 			or _region_selecting
 
 
@@ -2501,8 +2582,14 @@ func _input(event: InputEvent) -> void:
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not event is InputEventKey or not event.pressed or event.echo or _has_modal_dialog_open():
 		return
-	if event.keycode == KEY_O and event.ctrl_pressed and _media != null:
+	if event.keycode == KEY_O and event.ctrl_pressed and event.shift_pressed and _media != null:
+		_open_bt_dialog()
+	elif event.keycode == KEY_O and event.ctrl_pressed and _media != null:
 		_choose_file()
+	elif event.keycode == KEY_V and event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed and _media != null:
+		var clip := DisplayServer.clipboard_get().strip_edges()
+		if clip.to_lower().begins_with("magnet:"):
+			_open_bt_source(clip)
 	elif event.keycode == KEY_R and event.ctrl_pressed and event.shift_pressed and not event.alt_pressed:
 		_trigger_record_action()
 	elif event.keycode == KEY_F11 or (event.keycode == KEY_ESCAPE and _is_fullscreen()):
@@ -2892,4 +2979,141 @@ func _on_toolbox_batch_finished(success_count: int, fail_count: int, cancelled: 
 			_show_notice("工具箱批处理完成（成功 %d 项）" % success_count)
 		else:
 			_show_notice("工具箱批处理结束：成功 %d 项，失败 %d 项" % [success_count, fail_count], true)
+
+
+func _setup_bt(headless: bool) -> void:
+	if headless:
+		return
+	_bt_manager = BtManager.new()
+	add_child(_bt_manager)
+	_bt_manager.setup(_media, _runtime_dir)
+	_bt_manager.torrent_loading.connect(_on_bt_loading)
+	_bt_manager.torrent_ready.connect(_on_bt_ready)
+	_bt_manager.torrent_failed.connect(_on_bt_failed)
+	_bt_manager.stats_updated.connect(_on_bt_stats)
+	_bt_manager.subtitle_ready.connect(_on_bt_subtitle_ready)
+
+
+func _display_title_for_path(path: String) -> String:
+	if BtManager.is_bt_uri(path):
+		var parsed := BtManager.parse_bt_uri(path)
+		var name := str(parsed.get("name", ""))
+		if not name.is_empty():
+			return name
+	return path.get_file()
+
+
+func _open_bt_dialog() -> void:
+	if _bt_manager == null or not _bt_manager.has_binary():
+		_show_notice("未找到 BT 流媒体组件 iplay-bt.exe", true)
+		return
+	if _bt_dialog == null:
+		_bt_dialog = ConfirmationDialog.new()
+		_bt_dialog.title = "打开磁力链接或种子"
+		_bt_dialog.ok_button_text = "立即播放"
+		_bt_dialog.cancel_button_text = "取消"
+		_bt_dialog.min_size = Vector2i(520, 150)
+		var box := VBoxContainer.new()
+		box.add_theme_constant_override("separation", 8)
+		var hint := Label.new()
+		hint.text = "粘贴 magnet:? 磁力链接或输入本地 .torrent 文件路径（也可直接拖入 .torrent 文件）"
+		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(hint)
+		_bt_input = LineEdit.new()
+		_bt_input.placeholder_text = "magnet:?xt=urn:btih:..."
+		_bt_input.clear_button_enabled = true
+		_bt_input.text_submitted.connect(func(_t: String) -> void:
+			_bt_dialog.hide()
+			_open_bt_source(_bt_input.text)
+		)
+		box.add_child(_bt_input)
+		_bt_dialog.add_child(box)
+		_bt_dialog.confirmed.connect(func() -> void:
+			_open_bt_source(_bt_input.text)
+		)
+		add_child(_bt_dialog)
+	var clip := DisplayServer.clipboard_get().strip_edges()
+	if clip.to_lower().begins_with("magnet:"):
+		_bt_input.text = clip
+	else:
+		_bt_input.text = ""
+	_bt_dialog.popup_centered()
+	_bt_input.grab_focus()
+	_bt_input.select_all()
+
+
+func _open_bt_source(source: String) -> void:
+	var cleaned := source.strip_edges()
+	if cleaned.is_empty():
+		return
+	if _bt_manager == null or not _bt_manager.has_binary():
+		_show_notice("未找到 BT 流媒体组件 iplay-bt.exe", true)
+		return
+	if _private and not _bt_private_warned:
+		_bt_private_warned = true
+		_show_notice("隐私模式 BT 播放采用纯内存缓存（零落盘），但 P2P 连接会向节点暴露您的公网 IP", true)
+	_set_stage_status("正在解析 BT 资源…", true, cleaned.get_file() if not cleaned.to_lower().begins_with("magnet:") else "磁力链接")
+	_bt_manager.open_source(cleaned, _private)
+
+
+func _on_bt_loading(message: String) -> void:
+	if _texture == null or _state.get("loading", false):
+		_set_stage_status(message, true)
+	else:
+		_show_notice(message, false)
+
+
+func _on_bt_ready(_torrent_id: String, items: Array, _subtitles: Array) -> void:
+	if items.is_empty():
+		_show_notice("种子中没有可播放的音视频文件", true)
+		return
+	if _private:
+		var best: Dictionary = items[0]
+		for item in items:
+			if int(item.get("length", 0)) > int(best.get("length", 0)):
+				best = item
+		_start_media(str(best.get("uri", "")))
+		return
+
+	var uris := PackedStringArray()
+	var names := PackedStringArray()
+	for item in items:
+		uris.append(str(item.get("uri", "")))
+		names.append(str(item.get("name", "")))
+	if _adding and not _queue.entries.is_empty():
+		_queue.append_with_names(uris, names)
+		_refresh_queue()
+		return
+	_queue.replace(PackedStringArray())
+	_queue.append_with_names(uris, names)
+	_selected = _queue.entries[0]
+	_play_selected(_selected)
+
+
+func _on_bt_failed(message: String) -> void:
+	_set_stage_status("BT 加载失败：" + message, _texture == null)
+	_show_notice("BT 加载失败：" + message, true)
+
+
+func _on_bt_stats(_torrent_id: String, stats: Dictionary) -> void:
+	_bt_stats = stats
+
+
+func _on_bt_subtitle_ready(_torrent_id: String, local_path: String) -> void:
+	if _media == null or local_path.is_empty() or not FileAccess.file_exists(local_path):
+		return
+	if not BtManager.is_bt_uri(_path):
+		return
+	var err: String = str(_media.add_subtitle_file(local_path))
+	if err.is_empty():
+		_show_notice("已自动加载种子内置外挂字幕：" + local_path.get_file(), false)
+
+
+func _format_bt_speed(bps: int) -> String:
+	if bps >= 1048576:
+		return "%.1f MB/s" % (float(bps) / 1048576.0)
+	if bps >= 1024:
+		return "%d KB/s" % int(round(float(bps) / 1024.0))
+	return "%d B/s" % maxi(bps, 0)
+
 

@@ -61,6 +61,26 @@ jobs:
           path: .build/windows-runtime
           key: ${{ steps.runtime.outputs.cache-primary-key }}
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: bt/go.mod
+          cache-dependency-path: bt/go.sum
+
+      - name: Test and build Windows x64 BT streaming sidecar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ".build/bt-runtime" | Out-Null
+          Push-Location bt
+          try {
+            go test -v ./...
+            $env:CGO_ENABLED = "0"
+            $env:GOOS = "windows"
+            $env:GOARCH = "amd64"
+            go build -trimpath -ldflags="-s -w" -o "../.build/bt-runtime/iplay-bt.exe" ./cmd/iplay-bt
+          } finally {
+            Pop-Location
+          }
+
       - name: Export Windows player and test local playback
         run: python scripts/package-windows.py
 

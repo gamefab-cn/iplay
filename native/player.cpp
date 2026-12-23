@@ -1561,6 +1561,18 @@ public:
         if (!player) {
             return String::utf8("播放内核未就绪。");
         }
+        const bool is_http_stream = path.begins_with("http://") || path.begins_with("https://");
+        if (is_http_stream) {
+            mpv_set_property_string_fn(player, "cache", "yes");
+            mpv_set_property_string_fn(player, "demuxer-max-bytes", "134217728");
+            mpv_set_property_string_fn(player, "demuxer-max-back-bytes", "33554432");
+            mpv_set_property_string_fn(player, "demuxer-readahead-secs", "30");
+            mpv_set_property_string_fn(player, "network-timeout", "20");
+            mpv_set_property_string_fn(player, "stream-lavf-o",
+                    "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+        } else {
+            mpv_set_property_string_fn(player, "cache", "auto");
+        }
         const CharString filename = path.utf8();
         const char *pause[] = {"set", "pause", paused ? "yes" : "no", nullptr};
         const int pause_code = mpv_command_fn(player, pause);
@@ -2020,6 +2032,9 @@ public:
         state["video_rotate"] = video_rotate;
         state["video_flip_h"] = video_flip_h;
         state["sub_delay"] = loaded ? number("sub-delay") : sub_delay;
+        state["paused_for_cache"] = loaded && flag("paused-for-cache");
+        state["cache_buffering_state"] = loaded ? integer("cache-buffering-state") : int64_t(0);
+        state["demuxer_cache_duration"] = loaded ? number("demuxer-cache-duration") : 0.0;
         state["renderer"] = use_d3d12 ? String("d3d12") : (use_opengl ? String("opengl") : String("sw"));
         return state;
     }

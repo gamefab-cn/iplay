@@ -4,7 +4,7 @@ signal files_selected(paths: PackedStringArray)
 
 const UiTheme = preload("res://ui_theme.gd")
 const PICKER_STATE_PATH := "user://picker-state.json"
-const MEDIA_EXTENSIONS := ["mp4", "mkv", "mov", "avi", "webm", "ogv", "m4v", "ts", "mts", "m2ts", "mpg", "mpeg", "vob", "wmv", "asf", "flv", "f4v", "rmvb", "rm", "mxf", "divx", "3gp", "ivf", "h264", "h265", "hevc", "av1", "vvc", "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "wma", "alac", "ape"]
+const MEDIA_EXTENSIONS := ["mp4", "mkv", "mov", "avi", "webm", "ogv", "m4v", "ts", "mts", "m2ts", "mpg", "mpeg", "vob", "wmv", "asf", "flv", "f4v", "rmvb", "rm", "mxf", "divx", "3gp", "ivf", "h264", "h265", "hevc", "av1", "vvc", "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "wma", "alac", "ape", "torrent"]
 const LIME := Color("#DEFA96")
 const SIDEBAR_BREAKPOINT := 590
 

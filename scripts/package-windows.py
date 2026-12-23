@@ -1,5 +1,6 @@
 """Export and verify the portable Windows x64 build with the official iGodot template."""
 import hashlib
+import os
 from pathlib import Path
 import re
 import shutil
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build"
 IGODOT = BUILD / "igodot"
 AI_RUNTIME = BUILD / "ai-runtime"
+BT_RUNTIME = BUILD / "bt-runtime"
 PROJECT = ROOT / "project"
 RUNTIME = BUILD / "windows-runtime"
 ARTIFACT = ROOT / "dist" / "iplay-windows-x64.zip"
@@ -107,6 +109,43 @@ def extract_ai_engines(whisper_archive, llama_archive, package, licenses):
             check=True,
             timeout=30,
         )
+
+
+def bundle_bt_engine(package, licenses):
+    bt_src_exe = BT_RUNTIME / "iplay-bt.exe"
+    if not bt_src_exe.is_file():
+        go_bin = shutil.which("go")
+        if not go_bin:
+            raise RuntimeError(
+                f"Missing {bt_src_exe} and Go is not on PATH. Build bt/cmd/iplay-bt first."
+            )
+        BT_RUNTIME.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env.update({"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"})
+        subprocess.run(
+            [go_bin, "build", "-trimpath", "-ldflags=-s -w", "-o", str(bt_src_exe), "./cmd/iplay-bt"],
+            cwd=ROOT / "bt",
+            env=env,
+            check=True,
+            timeout=180,
+        )
+    bt_dir = package / "bt"
+    bt_dir.mkdir(parents=True, exist_ok=True)
+    bt_dst_exe = bt_dir / "iplay-bt.exe"
+    shutil.copy2(bt_src_exe, bt_dst_exe)
+    verify_amd64(bt_dst_exe)
+    subprocess.run(
+        [bt_dst_exe, "--version"],
+        cwd=bt_dir,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+        timeout=30,
+    )
+    shutil.copy2(
+        ROOT / "third_party" / "anacrolix-torrent-MPL-2.0.txt",
+        licenses / "anacrolix-torrent-MPL-2.0.txt",
+    )
 
 
 def extract_igodot_archive(archive, destination, expected_exe, digest):
@@ -278,6 +317,7 @@ def build_and_verify_installer(package, work):
         "ffmpeg.exe",
         "ai/whisper/whisper-server.exe",
         "ai/llama/llama-server.exe",
+        "bt/iplay-bt.exe",
         "unins000.exe",
     )
     for rel in expected_files:
@@ -332,6 +372,7 @@ def main():
         shutil.copy2(ROOT / "third_party" / "whisper.cpp-LICENSE.txt", licenses / "whisper.cpp-LICENSE.txt")
         shutil.copy2(ROOT / "third_party" / "llama.cpp-LICENSE.txt", licenses / "llama.cpp-LICENSE.txt")
         extract_ai_engines(whisper_archive, llama_archive, package, licenses)
+        bundle_bt_engine(package, licenses)
         export(editor, template, PROJECT, package / "iplay.exe")
         for binary in package.iterdir():
             if binary.suffix.lower() in {".exe", ".dll"}:

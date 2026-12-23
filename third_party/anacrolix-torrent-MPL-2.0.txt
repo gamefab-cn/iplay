@@ -1,0 +1,11 @@
+iplay-bt bundles github.com/anacrolix/torrent, licensed under the Mozilla Public License 2.0 (MPL-2.0).
+
+Upstream source repository:
+  https://github.com/anacrolix/torrent
+
+Full MPL-2.0 license text:
+  https://mozilla.org/MPL/2.0/
+
+Under Section 3.2 of the MPL-2.0, the source code of iplay-bt and its Covered Software
+modifications is available in the iplay repository under the bt/ directory:
+  https://github.com/gamefab-cn/iplay/tree/main/bt

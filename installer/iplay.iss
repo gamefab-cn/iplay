@@ -50,6 +50,7 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Default.isl,ChineseSimplified
 chinesesimplified.TaskGroupIntegration=系统集成：
 chinesesimplified.TaskFileAssoc=在 Windows「打开方式」中注册常见音视频格式
 chinesesimplified.TaskContextMenu=在音视频文件右键菜单添加“使用 iplay 播放”
+chinesesimplified.TaskBtAssoc=关联 .torrent 种子文件与 magnet: 磁力链接（边下边播）
 chinesesimplified.ContextMenuLabel=使用 iplay 播放
 chinesesimplified.MediaFileDesc=iplay 媒体文件
 chinesesimplified.AppCapabilitiesDesc=iplay 轻量级本地音视频播放器（支持 Direct3D 12 硬件加速与离线实时字幕）
@@ -59,6 +60,7 @@ chinesesimplified.RemoveUserDataPrompt=是否同时删除用户配置与已下�
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "fileassoc"; Description: "{cm:TaskFileAssoc}"; GroupDescription: "{cm:TaskGroupIntegration}"
 Name: "contextmenu"; Description: "{cm:TaskContextMenu}"; GroupDescription: "{cm:TaskGroupIntegration}"
+Name: "btassoc"; Description: "{cm:TaskBtAssoc}"; GroupDescription: "{cm:TaskGroupIntegration}"; Flags: unchecked
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -70,13 +72,21 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 [Registry]
 ; Register application path & OpenWith entry
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExeName},0"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExeName}"" -- ""%1"""; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExeName},0"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" -- ""%1"""; Flags: uninsdeletekey
 
 ; ProgID for gentle Windows 10/11 file association
 Root: HKA; Subkey: "Software\Classes\iplay.Media"; ValueType: string; ValueData: "{cm:MediaFileDesc}"; Flags: uninsdeletekey; Tasks: fileassoc
 Root: HKA; Subkey: "Software\Classes\iplay.Media\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExeName},0"; Flags: uninsdeletekey; Tasks: fileassoc
 Root: HKA; Subkey: "Software\Classes\iplay.Media\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExeName}"" -- ""%1"""; Flags: uninsdeletekey; Tasks: fileassoc
+
+; Optional .torrent and magnet: associations for BT streaming
+Root: HKA; Subkey: "Software\Classes\.torrent\OpenWithProgids"; ValueType: none; ValueName: "iplay.Media"; Flags: uninsdeletevalue; Tasks: btassoc
+Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".torrent"; ValueData: "iplay.Media"; Flags: uninsdeletevalue; Tasks: btassoc
+Root: HKA; Subkey: "Software\Classes\magnet"; ValueType: string; ValueData: "URL:Magnet Protocol"; Flags: uninsdeletekey; Tasks: btassoc
+Root: HKA; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletevalue; Tasks: btassoc
+Root: HKA; Subkey: "Software\Classes\magnet\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExeName},0"; Flags: uninsdeletekey; Tasks: btassoc
+Root: HKA; Subkey: "Software\Classes\magnet\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExeName}"" -- ""%1"""; Flags: uninsdeletekey; Tasks: btassoc
 
 ; RegisteredApplications for Windows "Default Apps" settings
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "Software\{#AppName}\Capabilities"; Flags: uninsdeletevalue; Tasks: fileassoc

@@ -280,7 +280,8 @@ func _worker_loop() -> void:
 			var info: Dictionary = SubtitleModels.get_language_info(lang)
 			_post_status("实时离线字幕已就绪（%s）" % str(info.get("label", lang)), false)
 
-		var next_chunk: int = _pick_next_chunk(pos, duration)
+		var is_http: bool = media_path.begins_with("http://") or media_path.begins_with("https://")
+		var next_chunk: int = _pick_next_chunk(pos, duration, 2 if is_http else LOOKAHEAD_CHUNKS)
 		if next_chunk < 0:
 			OS.delay_msec(180)
 			continue
@@ -289,13 +290,13 @@ func _worker_loop() -> void:
 	_running = false
 
 
-func _pick_next_chunk(pos: float, duration: float) -> int:
+func _pick_next_chunk(pos: float, duration: float, lookahead: int = LOOKAHEAD_CHUNKS) -> int:
 	var base_chunk: int = maxi(0, int(floor(pos / CHUNK_SECONDS)))
 	var max_chunk: int = -1
 	if duration > 0.0:
 		max_chunk = int(floor(maxf(duration - 0.1, 0.0) / CHUNK_SECONDS))
 	_mutex.lock()
-	for offset in range(LOOKAHEAD_CHUNKS):
+	for offset in range(lookahead):
 		var idx: int = base_chunk + offset
 		if max_chunk >= 0 and idx > max_chunk:
 			break
@@ -335,6 +336,7 @@ func _process_chunk(chunk_idx: int, media_path: String, duration: float, target_
 			_post_status("未找到 ffmpeg.exe，无法提取音频进行实时字幕识别", true)
 			OS.delay_msec(2000)
 			return
+		var is_http: bool = media_path.begins_with("http://") or media_path.begins_with("https://")
 		var args := PackedStringArray([
 			"-v", "error", "-y",
 			"-ss", "%.3f" % start_sec,
@@ -343,12 +345,19 @@ func _process_chunk(chunk_idx: int, media_path: String, duration: float, target_
 			"-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
 			wav_path,
 		])
-		var exit_code: int = int(_media.run_hidden_sync(ffmpeg_exe, args, _runtime_dir, 10000))
+		var timeout_ms: int = 25000 if is_http else 10000
+		var exit_code: int = int(_media.run_hidden_sync(ffmpeg_exe, args, _runtime_dir, timeout_ms))
 		if _should_abort(gen):
 			return
 		if exit_code != 0 or not FileAccess.file_exists(wav_path):
-			_mark_chunk_done(chunk_idx, gen)
-			return
+			if is_http:
+				OS.delay_msec(1500)
+				exit_code = int(_media.run_hidden_sync(ffmpeg_exe, args, _runtime_dir, timeout_ms))
+				if _should_abort(gen):
+					return
+			if exit_code != 0 or not FileAccess.file_exists(wav_path):
+				_mark_chunk_done(chunk_idx, gen)
+				return
 		var wav_bytes: PackedByteArray = FileAccess.get_file_as_bytes(wav_path)
 		if wav_bytes.size() <= 44 or is_pcm_silent(wav_bytes, SILENCE_RMS_THRESHOLD):
 			_store_raw_chunk(chunk_idx, {"detected_language": "", "segments": []}, gen)

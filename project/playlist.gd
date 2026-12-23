@@ -4,6 +4,7 @@ enum RepeatMode { SEQUENTIAL, ALL, ONE }
 
 var entries: Array[int] = []
 var paths: Dictionary[int, String] = {}
+var display_names: Dictionary[int, String] = {}
 var errors: Dictionary[int, String] = {}
 var current := 0
 var repeat := RepeatMode.SEQUENTIAL
@@ -18,6 +19,7 @@ var _history_index := -1
 func replace(files: PackedStringArray) -> void:
 	entries.clear()
 	paths.clear()
+	display_names.clear()
 	errors.clear()
 	current = 0
 	_reset_shuffle()
@@ -25,14 +27,27 @@ func replace(files: PackedStringArray) -> void:
 
 
 func append(files: PackedStringArray) -> void:
-	for path in files:
+	append_with_names(files, PackedStringArray())
+
+
+func append_with_names(files: PackedStringArray, names: PackedStringArray) -> void:
+	for i in range(files.size()):
+		var path := files[i]
 		entries.append(_next_id)
 		paths[_next_id] = path
+		if i < names.size() and not names[i].is_empty():
+			display_names[_next_id] = names[i]
 		if shuffled:
 			_remaining.append(_next_id)
 		_next_id += 1
 	if shuffled:
 		_remaining.shuffle()
+
+
+func display_name(id: int) -> String:
+	if display_names.has(id):
+		return display_names[id]
+	return paths.get(id, "").get_file()
 
 
 func activate(id: int) -> void:
@@ -47,6 +62,7 @@ func activate(id: int) -> void:
 func remove(id: int) -> void:
 	entries.erase(id)
 	paths.erase(id)
+	display_names.erase(id)
 	errors.erase(id)
 	_remaining.erase(id)
 	for index in range(_history.size() - 1, -1, -1):
