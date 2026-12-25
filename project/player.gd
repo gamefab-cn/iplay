@@ -70,6 +70,14 @@ const CTX_SUB_DELAY_RESET := 483
 const CTX_SUB_AI_BASE := 500
 const CTX_SUB_STYLE := 598
 const CTX_SUB_MODELS := 599
+const CTX_SUBMENU_VIDEO := 900
+const CTX_SUBMENU_SPEED := 901
+const CTX_SUBMENU_ENHANCE := 902
+const CTX_SUBMENU_AUDIO := 903
+const CTX_SUBMENU_SUB := 904
+const CTX_SEP_1 := 910
+const CTX_SEP_2 := 911
+const CTX_SEP_3 := 912
 const REPO_URL := "https://github.com/gamefab-cn/iplay"
 
 @onready var _margin: MarginContainer = %Margin
@@ -1560,13 +1568,13 @@ func _rebuild_context_menu() -> void:
 	_context_menu.add_item("打开文件…", CTX_OPEN)
 	_context_menu.add_item("打开磁力链接 / 种子…（Ctrl+Shift+O）", CTX_OPEN_BT)
 	_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_OPEN_BT), _bt_manager == null or not _bt_manager.has_binary())
-	_context_menu.add_separator()
-	_context_menu.add_submenu_node_item("画面比例与旋转", _ctx_video_menu)
-	_context_menu.add_submenu_node_item("播放速度（%s）" % _format_speed(_playback_speed), _ctx_speed_menu)
-	_context_menu.add_submenu_node_item("画质增强", _ctx_enhance_menu)
-	_context_menu.add_submenu_node_item("音轨与音量（%s）" % ("静音" if _muted else "%d%%" % roundi(_volume)), _ctx_audio_menu)
-	_context_menu.add_submenu_node_item("字幕", _ctx_sub_menu)
-	_context_menu.add_separator()
+	_context_menu.add_separator("", CTX_SEP_1)
+	_context_menu.add_submenu_node_item("画面比例与旋转", _ctx_video_menu, CTX_SUBMENU_VIDEO)
+	_context_menu.add_submenu_node_item("播放速度（%s）" % _format_speed(_playback_speed), _ctx_speed_menu, CTX_SUBMENU_SPEED)
+	_context_menu.add_submenu_node_item("画质增强", _ctx_enhance_menu, CTX_SUBMENU_ENHANCE)
+	_context_menu.add_submenu_node_item("音轨与音量（%s）" % ("静音" if _muted else "%d%%" % roundi(_volume)), _ctx_audio_menu, CTX_SUBMENU_AUDIO)
+	_context_menu.add_submenu_node_item("字幕", _ctx_sub_menu, CTX_SUBMENU_SUB)
+	_context_menu.add_separator("", CTX_SEP_2)
 	_context_menu.add_check_item("硬件解码", CTX_HWDEC)
 	_context_menu.set_item_checked(_context_menu.get_item_index(CTX_HWDEC), _hwdec_enabled)
 	_context_menu.add_check_item("窗口置顶", CTX_ALWAYS_ON_TOP)
@@ -1577,7 +1585,7 @@ func _rebuild_context_menu() -> void:
 		_context_menu.add_item("在资源管理器中显示", CTX_REVEAL_FILE)
 		var can_reveal: bool = not _path.is_empty() and FileAccess.file_exists(_path)
 		_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_REVEAL_FILE), not can_reveal)
-	_context_menu.add_separator()
+	_context_menu.add_separator("", CTX_SEP_3)
 	_context_menu.add_item("截图", CTX_SCREENSHOT)
 	_context_menu.set_item_disabled(_context_menu.get_item_index(CTX_SCREENSHOT), _texture == null)
 	var rec_busy: bool = _recorder != null and _recorder.is_busy()
